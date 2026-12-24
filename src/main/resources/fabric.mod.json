@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "gear_weathering",
+  "version": "${version}",
+  "name": "Procedural Gear Weathering",
+  "description": "Procedural real-time environmental weathering (frost, mud, Nether embers) and physical durability wear for tools, weapons, and armor — 100% client-side and compatible with any resource pack.",
+  "authors": [
+    "TitledNeon"
+  ],
+  "contact": {
+    "homepage": "https://github.com/TitledNeon-dev/procedural-gear-weathering",
+    "sources": "https://github.com/TitledNeon-dev/procedural-gear-weathering",
+    "issues": "https://github.com/TitledNeon-dev/procedural-gear-weathering/issues"
+  },
+  "license": "MIT",
+  "icon": "assets/gear_weathering/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.titledneon.gearweathering.GearWeatheringClient"
+    ]
+  },
+  "mixins": [
+    {
+      "config": "gear_weathering.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

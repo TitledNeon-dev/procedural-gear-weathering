@@ -1,0 +1,39 @@
+name: Bug Report
+description: Сообщить об ошибке, графическом артефакте или проблеме совместимости
+title: "[Bug]: "
+labels: [ "bug" ]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы
+      description: Кратко и чётко опишите, что пошло не так.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Надеть железную броню и зайти в снежный биом...
+        2. Подойти к костру...
+        3. Наблюдать ошибку...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Версии Minecraft, Fabric Loader и мода
+      placeholder: "MC 1.21.11, Fabric Loader 0.20.1, Mod 0.1.0-alpha.1"
+    validations:
+      required: true
+  - type: input
+    id: visual_mods
+    attributes:
+      label: Ресурс-паки и графические моды (Sodium, Iris, шейдеры)
+      placeholder: "Vanilla 16x / Faithful 32x, Sodium X.Y, Iris X.Y, Complementary Shaders"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи / скриншоты
+      description: Прикрепите фрагмент `latest.log` или скриншот артефакта.

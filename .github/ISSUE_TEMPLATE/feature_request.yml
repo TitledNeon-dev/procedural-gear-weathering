@@ -1,0 +1,22 @@
+name: Feature Request
+description: Предложить новый эффект стихии, биомную реакцию или улучшение износа
+title: "[Feature]: "
+labels: [ "enhancement" ]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Суть предложения
+      description: Как новый эффект должен выглядеть и на какие условия среды/износа реагировать?
+    validations:
+      required: true
+  - type: textarea
+    id: client_data
+    attributes:
+      label: Источник клиентских данных
+      description: Какие данные из клиентского чанка/инвентаря нужны (помним о принципе 100% client-side)?
+  - type: textarea
+    id: notes
+    attributes:
+      label: Дополнительно
+      description: Референсы, детали производительности или совместимости с ресурс-паками.

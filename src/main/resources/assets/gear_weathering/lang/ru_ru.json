@@ -1,0 +1,11 @@
+{
+  "modmenu.nameTranslation.gear_weathering": "Шрамы и Стихии (Procedural Gear Weathering)",
+  "modmenu.descriptionTranslation.gear_weathering": "Снаряжение и броня процедурно реагируют на погоду, среду и физический износ в реальном времени — работает с любыми ресурс-паками.",
+  "gear_weathering.config.title": "Настройки «Шрамы и Стихии»",
+  "gear_weathering.config.frost": "Иней в метель и таяние у тепла",
+  "gear_weathering.config.mud": "Грязь на болотах и смывание водой",
+  "gear_weathering.config.nether_ash": "Пепел и тлеющие угли Незера",
+  "gear_weathering.config.physical_wear": "Царапины, трещины и сколы износа",
+  "gear_weathering.config.pristine_glint": "Солнечный блик на 100% прочности",
+  "gear_weathering.config.anvil_sparks": "Кузнечные искры починки на наковальне"
+}

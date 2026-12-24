@@ -1,0 +1,11 @@
+{
+  "modmenu.nameTranslation.gear_weathering": "Procedural Gear Weathering",
+  "modmenu.descriptionTranslation.gear_weathering": "Gear and armor react procedurally to weather, environment, and durability wear in real time — compatible with any resource pack.",
+  "gear_weathering.config.title": "Procedural Gear Weathering Settings",
+  "gear_weathering.config.frost": "Frost & Heat Melting",
+  "gear_weathering.config.mud": "Swamp & Mud Splatter",
+  "gear_weathering.config.nether_ash": "Nether Ash & Smoldering Embers",
+  "gear_weathering.config.physical_wear": "Physical Durability Scars & Chipping",
+  "gear_weathering.config.pristine_glint": "Pristine Sunlit Glint (100% Durability)",
+  "gear_weathering.config.anvil_sparks": "Anvil Repair Forge Sparks"
+}
