@@ -4,7 +4,7 @@
 
 ## Настройка среды разработки
 
-1. Установите **JDK 21** (например, Eclipse Temurin 21 или Microsoft OpenJDK 21).
+1. Установите **JDK 25** (например, Eclipse Temurin 25 — требуется для Gradle + Fabric Loom 1.20+; байткод мода собирается с таргетом Java 21).
 2. Клонируйте репозиторий:
    ```bash
    git clone https://github.com/TitledNeon-dev/procedural-gear-weathering.git

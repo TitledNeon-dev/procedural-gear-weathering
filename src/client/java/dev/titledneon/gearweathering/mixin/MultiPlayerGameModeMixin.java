@@ -1,0 +1,106 @@
+package dev.titledneon.gearweathering.mixin;
+
+import dev.titledneon.gearweathering.effects.WeatheringParticleEffects;
+import dev.titledneon.gearweathering.state.DurabilityStage;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(MultiPlayerGameMode.class)
+public abstract class MultiPlayerGameModeMixin {
+    @Shadow
+    @Final
+    private Minecraft minecraft;
+
+    @Unique
+    private int gearWeathering$sparkCooldownTicks;
+
+    @Inject(method = "startDestroyBlock", at = @At("HEAD"))
+    private void gearWeathering$onStartDestroyBlock(BlockPos pos, Direction direction, CallbackInfoReturnable<Boolean> cir) {
+        gearWeathering$maybeSpawnCriticalSparks(pos, direction, true);
+    }
+
+    @Inject(method = "continueDestroyBlock", at = @At("HEAD"))
+    private void gearWeathering$onContinueDestroyBlock(BlockPos pos, Direction direction, CallbackInfoReturnable<Boolean> cir) {
+        gearWeathering$maybeSpawnCriticalSparks(pos, direction, false);
+    }
+
+    @Inject(method = "handleInventoryMouseClick", at = @At("HEAD"))
+    private void gearWeathering$onInventoryClick(
+            int containerId,
+            int slotId,
+            int mouseButton,
+            ClickType clickType,
+            Player player,
+            CallbackInfo ci
+    ) {
+        if (!(player.containerMenu instanceof AnvilMenu anvilMenu) || slotId != AnvilMenu.RESULT_SLOT) {
+            return;
+        }
+        ItemStack input = anvilMenu.getSlot(AnvilMenu.INPUT_SLOT).getItem();
+        ItemStack result = anvilMenu.getSlot(AnvilMenu.RESULT_SLOT).getItem();
+        if (input.isEmpty() || result.isEmpty() || !input.isDamageableItem()) {
+            return;
+        }
+        // Trigger forge spark burst when the item's durability is actually restored on the anvil
+        if (result.getDamageValue() < input.getDamageValue()) {
+            ClientLevel level = this.minecraft.level;
+            if (level != null) {
+                Vec3 origin = player.getEyePosition().add(player.getLookAngle().scale(1.15));
+                WeatheringParticleEffects.spawnAnvilRepairBurst(level, origin);
+            }
+        }
+    }
+
+    @Unique
+    private void gearWeathering$maybeSpawnCriticalSparks(BlockPos pos, Direction direction, boolean immediate) {
+        ClientLevel level = this.minecraft.level;
+        Player player = this.minecraft.player;
+        if (level == null || player == null) {
+            return;
+        }
+        if (!immediate) {
+            if (this.gearWeathering$sparkCooldownTicks > 0) {
+                this.gearWeathering$sparkCooldownTicks--;
+                return;
+            }
+            this.gearWeathering$sparkCooldownTicks = 3;
+        } else {
+            this.gearWeathering$sparkCooldownTicks = 3;
+        }
+
+        ItemStack held = player.getMainHandItem();
+        if (held.isEmpty() || !held.isDamageableItem()) {
+            return;
+        }
+        DurabilityStage stage = DurabilityStage.fromDamage(held.getDamageValue(), held.getMaxDamage());
+        if (stage != DurabilityStage.CRITICAL) {
+            return;
+        }
+
+        BlockState blockState = level.getBlockState(pos);
+        boolean isHardBlock = blockState.is(BlockTags.MINEABLE_WITH_PICKAXE)
+                || blockState.requiresCorrectToolForDrops()
+                || blockState.getDestroySpeed(level, pos) >= 1.5f;
+        if (isHardBlock) {
+            WeatheringParticleEffects.spawnCriticalImpactSparks(level, pos, direction);
+        }
+    }
+}

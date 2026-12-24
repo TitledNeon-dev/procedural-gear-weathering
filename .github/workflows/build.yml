@@ -29,8 +29,8 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Build mod JAR
-        run: ./gradlew build
+      - name: Run unit tests and build mod JAR
+        run: ./gradlew test build
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7

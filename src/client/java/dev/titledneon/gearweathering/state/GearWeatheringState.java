@@ -11,7 +11,14 @@ public final class GearWeatheringState {
     private float mudLevel;
     private float ashEmberLevel;
     private float wetnessLevel;
+    private float sunlightExposure;
+
+    private float lastFrostDelta;
+    private float lastMudDelta;
+
     private int emberTicksRemaining;
+    private int lastHurtTime;
+    private boolean lastSwinging;
     private long lastUpdatedTick;
 
     public float frostLevel() {
@@ -19,7 +26,18 @@ public final class GearWeatheringState {
     }
 
     public void setFrostLevel(float value) {
-        this.frostLevel = clamp01(value);
+        float clamped = clamp01(value);
+        this.lastFrostDelta = clamped - this.frostLevel;
+        this.frostLevel = clamped;
+    }
+
+    public float lastFrostDelta() {
+        return lastFrostDelta;
+    }
+
+    /** Returns true when frost is actively melting near a heat source (triggers steam particles). */
+    public boolean isFrostMeltingRapidly() {
+        return frostLevel > 0.02f && lastFrostDelta < -0.015f;
     }
 
     public float mudLevel() {
@@ -27,7 +45,18 @@ public final class GearWeatheringState {
     }
 
     public void setMudLevel(float value) {
-        this.mudLevel = clamp01(value);
+        float clamped = clamp01(value);
+        this.lastMudDelta = clamped - this.mudLevel;
+        this.mudLevel = clamped;
+    }
+
+    public float lastMudDelta() {
+        return lastMudDelta;
+    }
+
+    /** Returns true when mud is actively washing off in water or heavy rain. */
+    public boolean isMudWashingOff() {
+        return mudLevel > 0.02f && lastMudDelta < -0.02f;
     }
 
     public float ashEmberLevel() {
@@ -46,6 +75,14 @@ public final class GearWeatheringState {
         this.wetnessLevel = clamp01(value);
     }
 
+    public float sunlightExposure() {
+        return sunlightExposure;
+    }
+
+    public void setSunlightExposure(float value) {
+        this.sunlightExposure = clamp01(value);
+    }
+
     public int emberTicksRemaining() {
         return emberTicksRemaining;
     }
@@ -55,12 +92,26 @@ public final class GearWeatheringState {
         this.ashEmberLevel = 1.0f;
     }
 
+    public void boostNetherEmbers(int ticks) {
+        this.emberTicksRemaining = Math.min(NETHER_EMBER_DURATION_TICKS, Math.max(this.emberTicksRemaining, ticks));
+        this.ashEmberLevel = Math.max(this.ashEmberLevel, (float) this.emberTicksRemaining / (float) NETHER_EMBER_DURATION_TICKS);
+    }
+
     public void decayEmbers(int elapsedTicks) {
         if (emberTicksRemaining <= 0) {
+            ashEmberLevel = 0.0f;
             return;
         }
         emberTicksRemaining = Math.max(0, emberTicksRemaining - Math.max(0, elapsedTicks));
         ashEmberLevel = (float) emberTicksRemaining / (float) NETHER_EMBER_DURATION_TICKS;
+    }
+
+    public boolean detectCombatPulse(int currentHurtTime, boolean currentlySwinging) {
+        boolean tookHit = currentHurtTime > lastHurtTime && currentHurtTime > 0;
+        boolean startedSwing = currentlySwinging && !lastSwinging;
+        this.lastHurtTime = currentHurtTime;
+        this.lastSwinging = currentlySwinging;
+        return tookHit || startedSwing;
     }
 
     public long lastUpdatedTick() {
@@ -69,6 +120,10 @@ public final class GearWeatheringState {
 
     public void markUpdated(long clientTick) {
         this.lastUpdatedTick = clientTick;
+    }
+
+    public boolean hasActiveWeathering() {
+        return frostLevel > 0.01f || mudLevel > 0.01f || ashEmberLevel > 0.01f;
     }
 
     /**

@@ -1,7 +1,14 @@
 package dev.titledneon.gearweathering.state;
 
 import dev.titledneon.gearweathering.GearWeatheringClient;
+import dev.titledneon.gearweathering.config.GearWeatheringConfig;
+import dev.titledneon.gearweathering.effects.WeatheringParticleEffects;
+import dev.titledneon.gearweathering.sensor.EnvironmentSample;
+import dev.titledneon.gearweathering.sensor.WeatheringSensor;
+import dev.titledneon.gearweathering.sensor.WeatheringSimulator;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
 
 import java.util.Map;
 import java.util.UUID;
@@ -11,6 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Tracks environmental weathering states for visible players in the loaded client world.
  */
 public final class WeatheringTracker {
+    private static final double MAX_TRACK_DISTANCE_SQ = 64.0 * 64.0;
+    private static final long STALE_EVICTION_TICKS = 200L;
+
     private static final Map<UUID, GearWeatheringState> PLAYER_STATES = new ConcurrentHashMap<>();
     private static long tickCounter;
 
@@ -18,10 +28,12 @@ public final class WeatheringTracker {
     }
 
     public static void tick(Minecraft client) {
-        if (!GearWeatheringClient.config().enabled) {
+        GearWeatheringConfig config = GearWeatheringClient.config();
+        if (!config.enabled) {
             return;
         }
-        if (client.level == null) {
+        ClientLevel level = client.level;
+        if (level == null) {
             if (!PLAYER_STATES.isEmpty()) {
                 clear();
             }
@@ -32,16 +44,54 @@ public final class WeatheringTracker {
         }
 
         tickCounter++;
-        int interval = GearWeatheringClient.config().sensorUpdateIntervalTicks;
+        int interval = config.sensorUpdateIntervalTicks;
         if (tickCounter % interval != 0) {
             return;
         }
 
-        // Milestone 1: poll biome, weather, mud/water blocks, heat sources, and Nether combat per loaded player.
+        AbstractClientPlayer localPlayer = client.player;
+        for (AbstractClientPlayer player : level.players()) {
+            boolean isLocal = localPlayer != null && player.getUUID().equals(localPlayer.getUUID());
+            if (!isLocal && localPlayer != null && player.distanceToSqr(localPlayer) > MAX_TRACK_DISTANCE_SQ) {
+                continue;
+            }
+
+            GearWeatheringState state = getOrCreate(player.getUUID());
+            EnvironmentSample sample = WeatheringSensor.sample(level, player, state);
+            WeatheringSimulator.step(
+                    state,
+                    sample,
+                    interval,
+                    config.enableFrost,
+                    config.enableMud,
+                    config.enableNetherAsh
+            );
+            state.markUpdated(tickCounter);
+            WeatheringParticleEffects.tickPlayerParticles(level, player, state, isLocal);
+        }
+
+        // Periodically prune players who left the loaded client area
+        if (tickCounter % 100L == 0L) {
+            long cutoff = tickCounter - STALE_EVICTION_TICKS;
+            PLAYER_STATES.entrySet().removeIf(entry -> entry.getValue().lastUpdatedTick() < cutoff);
+        }
     }
 
     public static GearWeatheringState getOrCreate(UUID playerId) {
         return PLAYER_STATES.computeIfAbsent(playerId, id -> new GearWeatheringState());
+    }
+
+    public static GearWeatheringState getIfPresent(UUID playerId) {
+        return PLAYER_STATES.get(playerId);
+    }
+
+    public static long currentTick() {
+        return tickCounter;
+    }
+
+    public static int emberAnimationPhase() {
+        // Gentle 2-Hz smoldering ember flicker quantized into 4 cache-friendly phases
+        return (int) ((tickCounter / 10L) & 3L);
     }
 
     public static void clear() {

@@ -1,0 +1,270 @@
+package dev.titledneon.gearweathering.render;
+
+import dev.titledneon.gearweathering.GearWeatheringClient;
+import dev.titledneon.gearweathering.config.GearWeatheringConfig;
+import dev.titledneon.gearweathering.mixin.ItemStackRenderStateAccessor;
+import dev.titledneon.gearweathering.mixin.LayerRenderStateAccessor;
+import dev.titledneon.gearweathering.procedural.WearParams;
+import dev.titledneon.gearweathering.state.DebugWeatheringOverrides;
+import dev.titledneon.gearweathering.state.DurabilityStage;
+import dev.titledneon.gearweathering.state.GearWeatheringState;
+import dev.titledneon.gearweathering.state.WeatheringTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.core.Direction;
+import net.minecraft.world.entity.ItemOwner;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Applies procedural wear (glint, scratches, cracks, 3D silhouette edge chipping)
+ * and environmental weathering (frost, mud, Nether ash/embers) to any rendered gear item.
+ */
+public final class ItemWeatheringRenderer {
+    private ItemWeatheringRenderer() {
+    }
+
+    public static void applyWeathering(
+            ItemStackRenderState renderState,
+            ItemStack stack,
+            ItemDisplayContext displayContext,
+            ItemOwner owner
+    ) {
+        GearWeatheringConfig config = GearWeatheringClient.config();
+        if (!config.enabled || stack.isEmpty() || !stack.isDamageableItem()) {
+            return;
+        }
+
+        Player player = resolvePlayer(displayContext, owner);
+        boolean isLocalPlayer = player != null
+                && Minecraft.getInstance().player != null
+                && player.getUUID().equals(Minecraft.getInstance().player.getUUID());
+
+        GearWeatheringState envState = player != null ? WeatheringTracker.getIfPresent(player.getUUID()) : null;
+
+        // 1. Physical durability stage
+        int maxDamage = stack.getMaxDamage();
+        int damage = stack.getDamageValue();
+        DurabilityStage stage = config.enablePhysicalWear
+                ? DurabilityStage.fromDamage(damage, maxDamage)
+                : DurabilityStage.CLEAN;
+        float remainingRatio = maxDamage > 0 ? Math.max(0.0f, (float) (maxDamage - damage) / (float) maxDamage) : 1.0f;
+
+        // 2. Environmental weathering levels
+        float frost = 0.0f;
+        float mud = 0.0f;
+        float ash = 0.0f;
+        float glint = 0.0f;
+
+        if (envState != null) {
+            frost = config.enableFrost
+                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveFrost(envState) : envState.frostLevel())
+                    : 0.0f;
+            mud = config.enableMud
+                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveMud(envState) : envState.mudLevel())
+                    : 0.0f;
+            ash = config.enableNetherAsh
+                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveAsh(envState) : envState.ashEmberLevel())
+                    : 0.0f;
+            if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
+                glint = isLocalPlayer ? DebugWeatheringOverrides.effectiveSunlight(envState) : envState.sunlightExposure();
+            }
+        } else if (isLocalPlayer && DebugWeatheringOverrides.hasAnyOverride()) {
+            GearWeatheringState empty = new GearWeatheringState();
+            frost = config.enableFrost ? DebugWeatheringOverrides.effectiveFrost(empty) : 0.0f;
+            mud = config.enableMud ? DebugWeatheringOverrides.effectiveMud(empty) : 0.0f;
+            ash = config.enableNetherAsh ? DebugWeatheringOverrides.effectiveAsh(empty) : 0.0f;
+            if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
+                glint = DebugWeatheringOverrides.effectiveSunlight(empty);
+            }
+        }
+
+        // Held tools & weapons get lighter mud than boots unless heavily muddied
+        float itemMud = mud * 0.65f;
+
+        WearParams params = WearParams.quantized(
+                stage,
+                remainingRatio,
+                frost,
+                itemMud,
+                ash,
+                glint,
+                config.enablePhysicalWear,
+                WeatheringTracker.emberAnimationPhase()
+        );
+
+        if (params.isIdentity()) {
+            return;
+        }
+
+        // Notify Minecraft's GUI TrackingItemStackRenderState cache whenever quantized state changes
+        renderState.appendModelIdentityElement(params);
+
+        ItemStackRenderStateAccessor stateAccessor = (ItemStackRenderStateAccessor) renderState;
+        int initialLayerCount = stateAccessor.gearWeathering$getActiveLayerCount();
+        ItemStackRenderState.LayerRenderState[] layers = stateAccessor.gearWeathering$getLayers();
+
+        for (int i = 0; i < initialLayerCount; i++) {
+            ItemStackRenderState.LayerRenderState layer = layers[i];
+            if (layer == null) {
+                continue;
+            }
+            LayerRenderStateAccessor layerAcc = (LayerRenderStateAccessor) layer;
+            if (layerAcc.gearWeathering$getSpecialRenderer() != null) {
+                continue;
+            }
+            List<BakedQuad> quads = layer.prepareQuadList();
+            if (quads.isEmpty()) {
+                continue;
+            }
+
+            rewriteLayer(renderState, layer, layerAcc, quads, params);
+        }
+    }
+
+    private static void rewriteLayer(
+            ItemStackRenderState state,
+            ItemStackRenderState.LayerRenderState primaryLayer,
+            LayerRenderStateAccessor primaryAcc,
+            List<BakedQuad> originalQuads,
+            WearParams params
+    ) {
+        // Group quads by TextureAtlasSprite so even multi-sprite custom 3D models keep exact UVs
+        Map<TextureAtlasSprite, List<BakedQuad>> bySprite = new LinkedHashMap<>();
+        for (BakedQuad quad : originalQuads) {
+            TextureAtlasSprite sprite = quad.sprite();
+            if (sprite == null
+                    || sprite.contents().name().equals(MissingTextureAtlasSprite.getLocation())
+                    || sprite.getU1() <= sprite.getU0()
+                    || sprite.getV1() <= sprite.getV0()) {
+                return;
+            }
+            bySprite.computeIfAbsent(sprite, s -> new ArrayList<>()).add(quad);
+        }
+
+        if (bySprite.isEmpty()) {
+            return;
+        }
+
+        boolean first = true;
+        for (Map.Entry<TextureAtlasSprite, List<BakedQuad>> entry : bySprite.entrySet()) {
+            TextureAtlasSprite sprite = entry.getKey();
+            ProceduralTextureManager.WeatheredItemAsset asset = ProceduralTextureManager.getOrCreateItemAsset(sprite, params);
+            if (asset == null) {
+                continue;
+            }
+
+            List<BakedQuad> remapped = remapQuads(entry.getValue(), sprite, asset);
+            if (first) {
+                originalQuads.clear();
+                originalQuads.addAll(remapped);
+                primaryLayer.setRenderType(RenderTypes.itemEntityTranslucentCull(asset.textureId()));
+                first = false;
+            } else {
+                ItemStackRenderState.LayerRenderState extra = state.newLayer();
+                extra.setRenderType(RenderTypes.itemEntityTranslucentCull(asset.textureId()));
+                extra.setUsesBlockLight(primaryAcc.gearWeathering$getUsesBlockLight());
+                extra.setTransform(primaryAcc.gearWeathering$getTransform());
+                extra.setFoilType(primaryAcc.gearWeathering$getFoilType());
+                extra.setExtents(primaryAcc.gearWeathering$getExtents());
+                int[] tints = primaryAcc.gearWeathering$getTintLayers();
+                if (tints != null && tints.length > 0) {
+                    int[] copy = extra.prepareTintLayers(tints.length);
+                    System.arraycopy(tints, 0, copy, 0, tints.length);
+                }
+                extra.prepareQuadList().addAll(remapped);
+            }
+        }
+    }
+
+    private static List<BakedQuad> remapQuads(
+            List<BakedQuad> quads,
+            TextureAtlasSprite sprite,
+            ProceduralTextureManager.WeatheredItemAsset asset
+    ) {
+        float u0 = sprite.getU0();
+        float uSpan = sprite.getU1() - u0;
+        float v0 = sprite.getV0();
+        float vSpan = sprite.getV1() - v0;
+
+        List<BakedQuad> result = new ArrayList<>(quads.size());
+
+        for (BakedQuad quad : quads) {
+            float nu0 = clamp01((UVPair.unpackU(quad.packedUV0()) - u0) / uSpan);
+            float nv0 = clamp01((UVPair.unpackV(quad.packedUV0()) - v0) / vSpan);
+            float nu1 = clamp01((UVPair.unpackU(quad.packedUV1()) - u0) / uSpan);
+            float nv1 = clamp01((UVPair.unpackV(quad.packedUV1()) - v0) / vSpan);
+            float nu2 = clamp01((UVPair.unpackU(quad.packedUV2()) - u0) / uSpan);
+            float nv2 = clamp01((UVPair.unpackV(quad.packedUV2()) - v0) / vSpan);
+            float nu3 = clamp01((UVPair.unpackU(quad.packedUV3()) - u0) / uSpan);
+            float nv3 = clamp01((UVPair.unpackV(quad.packedUV3()) - v0) / vSpan);
+
+            // Real 3D silhouette edge chipping: drop extruded side-bevel quads sitting on chipped pixels!
+            if (asset.hasChippedPixels() && isSideBevelDirection(quad.direction())) {
+                float midU = (nu0 + nu1 + nu2 + nu3) * 0.25f;
+                float midV = (nv0 + nv1 + nv2 + nv3) * 0.25f;
+                int px = Math.min(asset.width() - 1, Math.max(0, (int) (midU * asset.width())));
+                int py = Math.min(asset.height() - 1, Math.max(0, (int) (midV * asset.height())));
+                if (asset.isChippedPixel(px, py)) {
+                    continue;
+                }
+            }
+
+            result.add(new BakedQuad(
+                    quad.position0(),
+                    quad.position1(),
+                    quad.position2(),
+                    quad.position3(),
+                    UVPair.pack(nu0, nv0),
+                    UVPair.pack(nu1, nv1),
+                    UVPair.pack(nu2, nv2),
+                    UVPair.pack(nu3, nv3),
+                    quad.tintIndex(),
+                    quad.direction(),
+                    quad.sprite(),
+                    quad.shade(),
+                    quad.lightEmission()
+            ));
+        }
+
+        return result;
+    }
+
+    private static boolean isSideBevelDirection(Direction dir) {
+        return dir == Direction.UP || dir == Direction.DOWN || dir == Direction.EAST || dir == Direction.WEST;
+    }
+
+    private static Player resolvePlayer(ItemDisplayContext displayContext, ItemOwner owner) {
+        if (owner != null) {
+            LivingEntity living = owner.asLivingEntity();
+            if (living instanceof Player player) {
+                return player;
+            }
+        }
+        if (displayContext == ItemDisplayContext.GUI
+                || displayContext == ItemDisplayContext.FIRST_PERSON_LEFT_HAND
+                || displayContext == ItemDisplayContext.FIRST_PERSON_RIGHT_HAND) {
+            return Minecraft.getInstance().player;
+        }
+        return null;
+    }
+
+    private static float clamp01(float value) {
+        if (value <= 0.0f) {
+            return 0.0f;
+        }
+        return Math.min(value, 1.0f);
+    }
+}

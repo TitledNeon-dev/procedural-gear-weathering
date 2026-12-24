@@ -2,7 +2,14 @@
   "required": true,
   "package": "dev.titledneon.gearweathering.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": [],
+  "client": [
+    "SpriteContentsAccessor",
+    "ItemStackRenderStateAccessor",
+    "LayerRenderStateAccessor",
+    "ItemModelResolverMixin",
+    "HumanoidArmorLayerMixin",
+    "MultiPlayerGameModeMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   },

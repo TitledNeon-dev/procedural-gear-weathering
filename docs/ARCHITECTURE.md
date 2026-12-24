@@ -86,15 +86,37 @@ src/
     ├── resources/
     │   └── gear_weathering.client.mixins.json
     └── java/dev/titledneon/gearweathering/
-        ├── GearWeatheringClient.java        # Точка входа ClientModInitializer
+        ├── GearWeatheringClient.java        # Точка входа ClientModInitializer + reload listener
+        ├── command/
+        │   └── GearWeatheringCommand.java   # Клиентская команда /gearweathering (/gw)
         ├── config/
         │   └── GearWeatheringConfig.java    # JSON-конфигурация мода
         ├── state/
-        │   ├── DurabilityStage.java         # Стадии физического износа
+        │   ├── DebugWeatheringOverrides.java # Ручные превью-оверрайды для тестов/демо
+        │   ├── DurabilityStage.java         # Стадии физического износа (100%, <50%, <15%)
         │   ├── GearWeatheringState.java     # Состояние стихий для игрока
-        │   └── WeatheringTracker.java       # Реестр состояний по UUID
-        ├── sensor/      (Milestone 1)       # Сенсоры чанка, биома, тепла, Незера
-        ├── procedural/  (Milestones 2–3)    # Маски спрайтов, сколы, оверлеи, LRU-кэш
-        ├── effects/     (Milestones 2–3)    # Частицы пара, углей, искр, наковальня
-        └── mixin/       (Milestones 2–4)    # Хуки рендера предметов, брони, наковальни
+        │   └── WeatheringTracker.java       # Реестр состояний по UUID видимых игроков
+        ├── sensor/
+        │   ├── EnvironmentSample.java       # Снимок окружения из клиентского чанка
+        │   ├── WeatheringSensor.java        # Чтение биома, снега/дождя, тепла, грязи, Незера
+        │   └── WeatheringSimulator.java     # Плавная физика накопления/таяния/смывания
+        ├── procedural/
+        │   ├── LruCache.java                # Ограниченный LRU-кэш с callback освобождения GPU
+        │   ├── ProceduralNoise.java         # Детерминированный хэш, FBM и Worley-трещины
+        │   ├── ProceduralWearSynthesizer.java # Синтез сколов, царапин, инея, грязи, углей, брони
+        │   ├── SpriteMask.java              # Анализ силуэта/кромки для 16x/32x/64x/128x+
+        │   └── WearParams.java              # Квантованный ключ параметров износа и стихий
+        ├── render/
+        │   ├── ArmorWeatheringRenderer.java # Оверлей брони + fullbright emissive угли Незера
+        │   ├── ItemWeatheringRenderer.java  # Ремап UV BakedQuad + вырезка 3D-сколов кромки
+        │   └── ProceduralTextureManager.java # Динамические GPU-текстуры и кэш спрайтов
+        ├── effects/
+        │   └── WeatheringParticleEffects.java # Пар таяния, брызги, угли, искры, наковальня
+        └── mixin/
+            ├── HumanoidArmorLayerMixin.java
+            ├── ItemModelResolverMixin.java
+            ├── ItemStackRenderStateAccessor.java
+            ├── LayerRenderStateAccessor.java
+            ├── MultiPlayerGameModeMixin.java
+            └── SpriteContentsAccessor.java
 ```
