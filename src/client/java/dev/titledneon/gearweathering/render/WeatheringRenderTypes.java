@@ -39,7 +39,9 @@ public final class WeatheringRenderTypes {
     private static final RenderType[] ARMOR_SUN_GLINT = new RenderType[TIER_COUNT];
     private static final RenderType[] ITEM_SUN_GLINT = new RenderType[TIER_COUNT];
     private static final RenderType[] ARMOR_RAIN_SHEEN = new RenderType[TIER_COUNT];
-    private static final RenderType[] ITEM_RAIN_SHEEN = new RenderType[TIER_COUNT];
+    private static final RenderType[] ITEM_RAIN_FIRST_PERSON = new RenderType[TIER_COUNT];
+    private static final RenderType[] ITEM_RAIN_THIRD_PERSON = new RenderType[TIER_COUNT];
+    private static final RenderType[] ITEM_RAIN_WORLD = new RenderType[TIER_COUNT];
 
     // Rare, tasteful periodic flash (~6.5s cycle: ~1.1s crisp diagonal sweep, ~5.4s calm rest)
     private static final TextureTransform ARMOR_SUN_TRANSFORM = new TextureTransform(
@@ -47,11 +49,19 @@ public final class WeatheringRenderTypes {
     private static final TextureTransform ITEM_SUN_TRANSFORM = new TextureTransform(
             "gw_item_sun_glint", () -> createSunGlintMatrix(0.42f, 6500L));
 
-    // Distinct water droplets trickling straight down with gravity
+    // Exact world-gravity (0, -1, 0) downward matrices verified against actual Minecraft 1.21.11 render pipelines:
+    // - Armor / dropped world items = 0 deg
+    // - 1st-person handheld (ItemInHandRenderer + handheld.json [0,-90,25]) = -25 deg -> world delta (0, -1.000, 0)
+    // - 3rd-person handheld (LivingEntityRenderer scale(-1,-1,1) + HumanoidModel arm -18 deg
+    //   + ItemInHandLayer XP(-90) YP(180) + handheld.json [0,-90,55]) = -127 deg -> world delta (0, -1.000, 0)
     private static final TextureTransform ARMOR_RAIN_TRANSFORM = new TextureTransform(
-            "gw_armor_rain_sheen", () -> createArmorRainMatrix(1.35f, 2600L));
-    private static final TextureTransform ITEM_RAIN_TRANSFORM = new TextureTransform(
-            "gw_item_rain_sheen", () -> createItemRainMatrix(1.25f, 2200L));
+            "gw_armor_rain_sheen", () -> createRainGravityMatrix(0.0, 1.35f, 2600L));
+    private static final TextureTransform ITEM_RAIN_FP_TRANSFORM = new TextureTransform(
+            "gw_item_rain_fp", () -> createRainGravityMatrix(-25.0, 1.25f, 2200L));
+    private static final TextureTransform ITEM_RAIN_TP_TRANSFORM = new TextureTransform(
+            "gw_item_rain_tp", () -> createRainGravityMatrix(-127.0, 1.25f, 2200L));
+    private static final TextureTransform ITEM_RAIN_WORLD_TRANSFORM = new TextureTransform(
+            "gw_item_rain_world", () -> createRainGravityMatrix(0.0, 1.25f, 2200L));
 
     private WeatheringRenderTypes() {
     }
@@ -82,8 +92,12 @@ public final class WeatheringRenderTypes {
 
             ARMOR_RAIN_SHEEN[tier] = createGlintRenderType(
                     "gw_armor_rain_sheen_" + tier, RAIN_SHEEN_TEX[tier], ARMOR_RAIN_TRANSFORM, true);
-            ITEM_RAIN_SHEEN[tier] = createGlintRenderType(
-                    "gw_item_rain_sheen_" + tier, RAIN_SHEEN_TEX[tier], ITEM_RAIN_TRANSFORM, false);
+            ITEM_RAIN_FIRST_PERSON[tier] = createGlintRenderType(
+                    "gw_item_rain_fp_" + tier, RAIN_SHEEN_TEX[tier], ITEM_RAIN_FP_TRANSFORM, false);
+            ITEM_RAIN_THIRD_PERSON[tier] = createGlintRenderType(
+                    "gw_item_rain_tp_" + tier, RAIN_SHEEN_TEX[tier], ITEM_RAIN_TP_TRANSFORM, false);
+            ITEM_RAIN_WORLD[tier] = createGlintRenderType(
+                    "gw_item_rain_world_" + tier, RAIN_SHEEN_TEX[tier], ITEM_RAIN_WORLD_TRANSFORM, false);
         }
     }
 
@@ -102,9 +116,17 @@ public final class WeatheringRenderTypes {
         return ARMOR_RAIN_SHEEN[toTier(wetness)];
     }
 
-    public static RenderType itemRainSheen(float wetness) {
+    public static RenderType itemRainSheen(float wetness, net.minecraft.world.item.ItemDisplayContext displayContext) {
         ensureInitialized();
-        return ITEM_RAIN_SHEEN[toTier(wetness)];
+        int tier = toTier(wetness);
+        if (displayContext.firstPerson()) {
+            return ITEM_RAIN_FIRST_PERSON[tier];
+        }
+        if (displayContext == net.minecraft.world.item.ItemDisplayContext.THIRD_PERSON_LEFT_HAND
+                || displayContext == net.minecraft.world.item.ItemDisplayContext.THIRD_PERSON_RIGHT_HAND) {
+            return ITEM_RAIN_THIRD_PERSON[tier];
+        }
+        return ITEM_RAIN_WORLD[tier];
     }
 
     /** Fullbright emissive armor decal matching armor Z-layering so Nether embers never Z-fight. */
@@ -172,28 +194,19 @@ public final class WeatheringRenderTypes {
     }
 
     /**
-     * Straight downward gravity flow on armor plates (v=0 top -> v=1 bottom).
+     * Exact straight-down gravity matrix for a given UV-plane rotation angle:
+     * {@code dy = -1.000, dz = 0.000} at {@code -25°} (1st-person handheld), {@code -127°} (3rd-person handheld,
+     * accounting for {@code LivingEntityRenderer.scale(-1,-1,1)}, {@code HumanoidModel} arm pose,
+     * {@code ItemInHandLayer} {@code XP(-90)/YP(180)}, and {@code handheld.json}),
+     * and {@code 0°} (armor / upright world items).
      */
-    private static Matrix4f createArmorRainMatrix(float uvScale, long cycleMillis) {
+    private static Matrix4f createRainGravityMatrix(double gravityAngleDeg, float uvScale, long cycleMillis) {
         float progress = (Util.getMillis() % cycleMillis) / (float) cycleMillis;
-        return new Matrix4f()
-                .translation(0.0f, -progress, 0.0f)
-                .scale(uvScale);
-    }
-
-    /**
-     * Straight downward gravity flow on held swords/tools:
-     * in Minecraft's held-item projection, the skyward upper blade edge sits near (u=0, v=0)
-     * and the earthward lower blade edge sits near (u=1, v=1), while tip=(1,0) and hilt=(0,1).
-     * Rotating +38° makes droplets trickle downward across the blade toward its lower edge so they
-     * visually drip off the bottom of the sword instead of sliding sideways into the handle!
-     */
-    private static Matrix4f createItemRainMatrix(float uvScale, long cycleMillis) {
-        float progress = (Util.getMillis() % cycleMillis) / (float) cycleMillis;
-        return new Matrix4f()
-                .translation(0.0f, -progress, 0.0f)
-                .rotateZ((float) Math.toRadians(38.0))
-                .scale(uvScale);
+        Matrix4f mat = new Matrix4f().translation(0.0f, -progress, 0.0f);
+        if (gravityAngleDeg != 0.0) {
+            mat.rotateZ((float) Math.toRadians(gravityAngleDeg));
+        }
+        return mat.scale(uvScale);
     }
 
     /**

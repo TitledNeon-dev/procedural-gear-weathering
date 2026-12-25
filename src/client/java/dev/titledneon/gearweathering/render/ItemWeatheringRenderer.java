@@ -154,7 +154,7 @@ public final class ItemWeatheringRenderer {
             if (normalizedQuadsForShimmer != null && !normalizedQuadsForShimmer.isEmpty()) {
                 if (applyRainSheen) {
                     appendGpuShimmerLayer(renderState, layerAcc, normalizedQuadsForShimmer,
-                            WeatheringRenderTypes.itemRainSheen(wetness));
+                            WeatheringRenderTypes.itemRainSheen(wetness, displayContext));
                 }
                 if (applySunGlint) {
                     appendGpuShimmerLayer(renderState, layerAcc, normalizedQuadsForShimmer,
