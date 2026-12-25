@@ -41,9 +41,8 @@ public final class ProceduralWearSynthesizer {
     private static final int EMBER_HOT = 0xFF6B12;
     private static final int EMBER_RED = 0xE63208;
 
-    // Delicate clinging rainwater beads & rich wet-metal glaze
+    // Rich wet-metal glaze
     private static final int WET_GLAZE = 0x09192C;
-    private static final int DEWDROP_LIGHT = 0xE8FAFF;
 
     private ProceduralWearSynthesizer() {
     }
@@ -113,7 +112,7 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 2. RICH WET-METAL CONTRAST + DELICATE CLINGING WATER BEADS (rain)
+                // 2. RICH WET-METAL CONTRAST (rain — moving beads handled by GPU pass)
                 // ------------------------------------------------------------------
                 if (params.wetnessLevel() > 0.0f) {
                     // Real wet-surface optics: deepens mid/shadow tones slightly more than highlights for glossy contrast
@@ -121,16 +120,6 @@ public final class ProceduralWearSynthesizer {
                     r = blendChannel(r, (WET_GLAZE >>> 16) & 0xFF, wetFactor);
                     g = blendChannel(g, (WET_GLAZE >>> 8) & 0xFF, wetFactor);
                     b = blendChannel(b, WET_GLAZE & 0xFF, wetFactor * 0.72f);
-
-                    // 2-3 tiny crisp clinging water beads along lower guard & lower blade edge
-                    if (edgeDist == 0 && !isWood && params.wetnessLevel() > 0.35f) {
-                        float beadHash = ProceduralNoise.hashFloat(ivX, ivY, itemSeed ^ 0x44AA88CC);
-                        if (beadHash > (0.93f - params.wetnessLevel() * 0.05f) && ny > 0.25f && ny < 0.76f) {
-                            r = blendChannel(r, (DEWDROP_LIGHT >>> 16) & 0xFF, 0.72f);
-                            g = blendChannel(g, (DEWDROP_LIGHT >>> 8) & 0xFF, 0.72f);
-                            b = blendChannel(b, DEWDROP_LIGHT & 0xFF, 0.78f);
-                        }
-                    }
                 }
 
                 // ------------------------------------------------------------------
@@ -317,7 +306,7 @@ public final class ProceduralWearSynthesizer {
                 int aByte = 0;
 
                 // ------------------------------------------------------------------
-                // 1. RICH WET-METAL DARKENING + DELICATE CLINGING WATER BEADS (rain)
+                // 1. RICH WET-METAL DARKENING (rain — moving droplets handled by GPU pass)
                 // ------------------------------------------------------------------
                 if (params.wetnessLevel() > 0.0f) {
                     // Rich glossy contrast darkening (deeper on darker armor pixels, lighter on bright bevels)
@@ -326,20 +315,6 @@ public final class ProceduralWearSynthesizer {
                     g = (WET_GLAZE >>> 8) & 0xFF;
                     b = WET_GLAZE & 0xFF;
                     aByte = Math.min(90, Math.round(wetAlpha * 255.0f));
-
-                    // Delicate clinging raindrop beads along bottom rims of helmet/pauldrons/chestplate
-                    if (edgeDist < edgeUnit && params.wetnessLevel() > 0.35f) {
-                        boolean isBottomEdge = (y + edgeUnit >= height) || !armorMask.isOpaque(x, y + edgeUnit);
-                        if (isBottomEdge) {
-                            float beadHash = ProceduralNoise.hashFloat(ivx, ivy, seed ^ 0x3377BBEE);
-                            if (beadHash > (0.86f - params.wetnessLevel() * 0.10f)) {
-                                r = (DEWDROP_LIGHT >>> 16) & 0xFF;
-                                g = (DEWDROP_LIGHT >>> 8) & 0xFF;
-                                b = DEWDROP_LIGHT & 0xFF;
-                                aByte = 195;
-                            }
-                        }
-                    }
                 }
 
                 // ------------------------------------------------------------------
