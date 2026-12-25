@@ -4,15 +4,14 @@ import dev.titledneon.gearweathering.procedural.LruCache;
 import dev.titledneon.gearweathering.procedural.ProceduralWearSynthesizer;
 import dev.titledneon.gearweathering.procedural.SpriteMask;
 import dev.titledneon.gearweathering.procedural.WearParams;
+import dev.titledneon.gearweathering.render.WeatheringRenderTypes;
 import dev.titledneon.gearweathering.state.DurabilityStage;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProceduralWearSynthesizerTest {
@@ -29,6 +28,27 @@ class ProceduralWearSynthesizerTest {
                     argb[y * size + x] = 0xFFD0DCE8; // Steel blade
                 } else if (gx >= 1 && gx <= 4 && gy >= 11 && gy <= 14 && Math.abs((gx + gy) - 15) <= 1) {
                     argb[y * size + x] = 0xFF7B4F2B; // Wooden handle
+                }
+            }
+        }
+        return argb;
+    }
+
+    /**
+     * Synthetic 64x32 armor sheet matching real vanilla diamond armor opaque regions:
+     * helmet (0..32, 0..16), boots bottom ONLY (0..16, 26..32), chestplate torso (16..40, 16..32),
+     * upper sleeves ONLY (40..56, 16..26). Hat (32..64, 0..16) and boot upper cap (0..16, 16..26) are TRANSPARENT!
+     */
+    private static int[] buildSyntheticArmorLayer1() {
+        int[] argb = new int[64 * 32];
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                boolean helmet = x < 32 && y < 16 && !(x >= 8 && x < 16 && y >= 11 && y < 14);
+                boolean boots = x < 16 && y >= 26;
+                boolean torso = x >= 16 && x < 40 && y >= 16;
+                boolean sleeves = x >= 40 && x < 56 && y >= 16 && y < 26;
+                if (helmet || boots || torso || sleeves) {
+                    argb[y * 64 + x] = 0xFF4AE2D6; // Diamond cyan
                 }
             }
         }
@@ -54,12 +74,12 @@ class ProceduralWearSynthesizerTest {
             assertEquals(res / 16, mask.scaleFactor());
 
             WearParams wornParams = WearParams.quantized(
-                    DurabilityStage.WORN, 0.30f, 0f, 0f, 0f, 0f, 0f, 0f, true, 0, 0, 0);
+                    DurabilityStage.WORN, 0.30f, 0f, 0f, 0f, 0f, 0f, true, 0);
             int[] worn = ProceduralWearSynthesizer.synthesizeItem(base, mask, 42, wornParams);
             assertEquals(baseOpaque, countOpaque(worn), "WORN stage must not remove alpha pixels");
 
             WearParams criticalParams = WearParams.quantized(
-                    DurabilityStage.CRITICAL, 0.04f, 0f, 0f, 0f, 0f, 0f, 0f, true, 0, 0, 0);
+                    DurabilityStage.CRITICAL, 0.04f, 0f, 0f, 0f, 0f, 0f, true, 0);
             int[] critical = ProceduralWearSynthesizer.synthesizeItem(base, mask, 42, criticalParams);
             int criticalOpaque = countOpaque(critical);
             assertTrue(criticalOpaque < baseOpaque, "CRITICAL stage should chip at least one edge pixel at " + res + "x");
@@ -68,95 +88,70 @@ class ProceduralWearSynthesizerTest {
     }
 
     @Test
-    void bootSnowCoversOnlyBootsWhileBlizzardFrostCoversShouldersAndHelmet() {
+    void armorOverlayStrictlyRespectsBaseAlphaMaskZeroFloatingPixels() {
+        int[] baseArmor = buildSyntheticArmorLayer1();
+        SpriteMask armorMask = SpriteMask.analyze(baseArmor, 64, 32);
+
+        WearParams maxEverything = WearParams.quantized(
+                DurabilityStage.CRITICAL, 0.05f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, false, 1);
+        int[] overlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(baseArmor, armorMask, false, maxEverything, 123);
+        int[] embers = ProceduralWearSynthesizer.synthesizeArmorEmbers(armorMask, maxEverything, 123);
+
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                int idx = y * 64 + x;
+                if (!armorMask.isOpaque(x, y)) {
+                    assertEquals(0, overlay[idx], "Overlay must NEVER draw on transparent armor pixel (" + x + "," + y + ")");
+                    assertEquals(0, embers[idx], "Embers must NEVER draw on transparent armor pixel (" + x + "," + y + ")");
+                }
+            }
+        }
+        assertTrue(countOpaque(overlay) > 100, "Expected visible weathering on opaque armor plates");
+        assertTrue(countOpaque(embers) > 8, "Expected crisp glowing ember sparks on opaque armor plates");
+    }
+
+    @Test
+    void bootSnowCoversOnlyRealBootPixelsWhileFrostTargetsUpperRims() {
+        int[] baseArmor = buildSyntheticArmorLayer1();
+        SpriteMask armorMask = SpriteMask.analyze(baseArmor, 64, 32);
+
         WearParams bootSnowOnly = WearParams.quantized(
-                DurabilityStage.CLEAN, 1.0f, 0f, 1.0f, 0f, 0f, 0f, 0f, false, 0, 0, 0);
-        int[] bootOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, bootSnowOnly, 123);
+                DurabilityStage.CLEAN, 1.0f, 0f, 1.0f, 0f, 0f, 0f, false, 0);
+        int[] bootOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(baseArmor, armorMask, false, bootSnowOnly, 123);
 
         int snowOnBoots = 0;
-        int snowOnHelmetOrShoulders = 0;
+        int snowElsewhere = 0;
         for (int y = 0; y < 32; y++) {
             for (int x = 0; x < 64; x++) {
                 int a = (bootOverlay[y * 64 + x] >>> 24) & 0xFF;
                 if (a > 10) {
-                    if (x < 16 && y >= 16) snowOnBoots++;
-                    if ((x < 32 && y < 16) || (x >= 40 && x < 56 && y >= 16)) snowOnHelmetOrShoulders++;
+                    if (x < 16 && y >= 26) snowOnBoots++;
+                    else snowElsewhere++;
                 }
             }
         }
-        assertTrue(snowOnBoots > 35, "Expected visible snow on boots UV");
-        assertEquals(0, snowOnHelmetOrShoulders, "Ground boot snow must NEVER appear on helmet or shoulders");
+        assertTrue(snowOnBoots > 35, "Expected crisp packed snow on real opaque boot pixels");
+        assertEquals(0, snowElsewhere, "Boot snow must NEVER draw outside real opaque boot pixels");
 
         WearParams frostOnly = WearParams.quantized(
-                DurabilityStage.CLEAN, 1.0f, 1.0f, 0f, 0f, 0f, 0f, 0f, false, 0, 0, 0);
-        int[] frostOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, frostOnly, 123);
-        int frostOnShouldersAndHelmet = 0;
-        for (int y = 0; y < 32; y++) {
-            for (int x = 0; x < 64; x++) {
-                int a = (frostOverlay[y * 64 + x] >>> 24) & 0xFF;
-                if (a > 10 && ((x < 32 && y < 16) || (x >= 40 && x < 56 && y >= 16))) {
-                    frostOnShouldersAndHelmet++;
-                }
-            }
-        }
-        assertTrue(frostOnShouldersAndHelmet > 80, "Expected strong frost on helmet crown and chestplate shoulders");
+                DurabilityStage.CLEAN, 1.0f, 1.0f, 0f, 0f, 0f, 0f, false, 0);
+        int[] frostOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(baseArmor, armorMask, false, frostOnly, 123);
+        int frostPixels = countOpaque(frostOverlay);
+        assertTrue(frostPixels > 40 && frostPixels < 420,
+                "Frost should form crisp upper-rim clusters without covering the entire helmet/chestplate, got " + frostPixels);
     }
 
     @Test
-    void rainWetnessCreatesAnimatedSlidingStreaksAndSunlitGlintShinesOnPristineGear() {
-        WearParams rainFrameA = WearParams.quantized(
-                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0.9f, 0f, 0f, 0f, false, 0, 0, 0);
-        WearParams rainFrameB = WearParams.quantized(
-                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0.9f, 0f, 0f, 0f, false, 0, 3, 0);
+    void gpuSheenTexturesAreSmoothAndWellBounded() {
+        int[] sunTex = WeatheringRenderTypes.generateSunGlintTexture(256, 1.0f);
+        int[] rainTex = WeatheringRenderTypes.generateRainSheenTexture(256, 1.0f);
 
-        int[] overlayA = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, rainFrameA, 77);
-        int[] overlayB = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, rainFrameB, 77);
-        assertTrue(countOpaque(overlayA) > 500, "Rain wetness should visibly coat armor surfaces");
-        assertFalse(Arrays.equals(overlayA, overlayB), "Rain droplets/streaks should animate downward across phases");
-
-        // Pristine armor sunlit glint produces luminous fullbright pixels during active sweep
-        WearParams sunlitSweep = WearParams.quantized(
-                DurabilityStage.PRISTINE, 1.0f, 0f, 0f, 0f, 0f, 0f, 1.0f, false, 0, 0, 3);
-        assertTrue(sunlitSweep.needsEmissiveArmorPass());
-        int[] glintEmissive = ProceduralWearSynthesizer.synthesizeArmorEmissive(sunlitSweep, 77);
-        assertTrue(countOpaque(glintEmissive) > 80, "Expected visible animated sunlit specular band on pristine armor");
-
-        // Resting phase produces identity params (zero extra work between flashes)
-        WearParams sunlitRest = WearParams.quantized(
-                DurabilityStage.PRISTINE, 1.0f, 0f, 0f, 0f, 0f, 0f, 1.0f, false, 0, 0, 0);
-        assertTrue(sunlitRest.isIdentity(), "Resting glint phase should reuse clean base texture");
-
-        // Pristine sword visibly brightens during active sweep
-        int[] sword = buildSyntheticSword(16);
-        SpriteMask mask = SpriteMask.analyze(sword, 16, 16);
-        int[] glintedSword = ProceduralWearSynthesizer.synthesizeItem(sword, mask, 42, sunlitSweep);
-        assertFalse(Arrays.equals(sword, glintedSword), "Sunlit glint sweep must visibly brighten pristine blade");
-    }
-
-    @Test
-    void armorOverlayTargetsBootsForMudAndEmitsGlowingNetherEmbers() {
-        WearParams mudOnly = WearParams.quantized(
-                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 1.0f, 0f, 0f, false, 0, 0, 0);
-        int[] mudOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, mudOnly, 123);
-
-        int mudOnBoots = 0;
-        int mudOnHelmet = 0;
-        for (int y = 0; y < 32; y++) {
-            for (int x = 0; x < 64; x++) {
-                int a = (mudOverlay[y * 64 + x] >>> 24) & 0xFF;
-                if (a > 10) {
-                    if (x < 16 && y >= 16) mudOnBoots++;
-                    if (x < 32 && y < 16) mudOnHelmet++;
-                }
-            }
-        }
-        assertTrue(mudOnBoots > 30, "Expected visible mud splatter on boots UV");
-        assertEquals(0, mudOnHelmet, "Swamp mud should not appear on helmet UV");
-
-        WearParams ashOnly = WearParams.quantized(
-                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 0f, 1.0f, 0f, false, 1, 0, 0);
-        int[] embers = ProceduralWearSynthesizer.synthesizeArmorEmissive(ashOnly, 123);
-        assertTrue(countOpaque(embers) > 15, "Expected glowing emissive ember pixels for Nether ash state");
+        int sunLit = countOpaque(sunTex);
+        int rainLit = countOpaque(rainTex);
+        // Sunlit ribbon should cover ~15-35% of the wrapping texture (calm pause between sweeps!)
+        assertTrue(sunLit > 4000 && sunLit < 30000, "Sunlit ribbon coverage out of range: " + sunLit);
+        // Rain sheen should have clean delicate rivulets without washing out white
+        assertTrue(rainLit > 2000 && rainLit < 50000, "Rain sheen coverage out of range: " + rainLit);
     }
 
     @Test

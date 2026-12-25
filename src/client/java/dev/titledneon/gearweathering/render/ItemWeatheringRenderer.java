@@ -13,6 +13,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -29,9 +30,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Applies procedural wear (animated sunlit glint, scratches, cracks, 3D silhouette edge chipping)
- * and environmental weathering (blizzard frost, rain wetness streaks, mud, Nether ash/embers)
- * to any rendered gear item.
+ * Applies crisp pixel-art wear (scratches, cracks, 3D silhouette edge chipping),
+ * environmental weathering (frost, mud, Nether ash/embers), AND hardware-accelerated
+ * 144 FPS GPU shimmer passes (pristine sunlit gleam &amp; flowing rain sheen) to gear items.
  */
 public final class ItemWeatheringRenderer {
     private ItemWeatheringRenderer() {
@@ -55,7 +56,6 @@ public final class ItemWeatheringRenderer {
 
         GearWeatheringState envState = player != null ? WeatheringTracker.getIfPresent(player.getUUID()) : null;
 
-        // 1. Physical durability stage
         int maxDamage = stack.getMaxDamage();
         int damage = stack.getDamageValue();
         DurabilityStage stage = config.enablePhysicalWear
@@ -63,12 +63,11 @@ public final class ItemWeatheringRenderer {
                 : DurabilityStage.CLEAN;
         float remainingRatio = maxDamage > 0 ? Math.max(0.0f, (float) (maxDamage - damage) / (float) maxDamage) : 1.0f;
 
-        // 2. Environmental weathering levels
         float frost = 0.0f;
         float wetness = 0.0f;
         float mud = 0.0f;
         float ash = 0.0f;
-        float glint = 0.0f;
+        float sunlight = 0.0f;
 
         if (envState != null) {
             frost = config.enableFrost
@@ -84,7 +83,7 @@ public final class ItemWeatheringRenderer {
                     ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveAsh(envState) : envState.ashEmberLevel())
                     : 0.0f;
             if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
-                glint = isLocalPlayer ? DebugWeatheringOverrides.effectiveSunlight(envState) : envState.sunlightExposure();
+                sunlight = isLocalPlayer ? DebugWeatheringOverrides.effectiveSunlight(envState) : envState.sunlightExposure();
             }
         } else if (isLocalPlayer && DebugWeatheringOverrides.hasAnyOverride()) {
             GearWeatheringState empty = new GearWeatheringState();
@@ -93,13 +92,16 @@ public final class ItemWeatheringRenderer {
             mud = config.enableMud ? DebugWeatheringOverrides.effectiveMud(empty) : 0.0f;
             ash = config.enableNetherAsh ? DebugWeatheringOverrides.effectiveAsh(empty) : 0.0f;
             if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
-                glint = DebugWeatheringOverrides.effectiveSunlight(empty);
+                sunlight = DebugWeatheringOverrides.effectiveSunlight(empty);
             }
         }
 
-        // Held tools & weapons get lighter mud than boots unless heavily muddied; bootSnow stays on armor boots only
-        float itemMud = mud * 0.65f;
+        // Smooth GPU shimmer passes apply to 3D held/world items (skip GUI atlas to avoid static GUI freezing)
+        boolean allowGpuShimmer = displayContext != ItemDisplayContext.GUI;
+        boolean applySunGlint = allowGpuShimmer && sunlight > 0.15f;
+        boolean applyRainSheen = allowGpuShimmer && wetness > 0.12f;
 
+        float itemMud = mud * 0.65f;
         WearParams params = WearParams.quantized(
                 stage,
                 remainingRatio,
@@ -108,19 +110,21 @@ public final class ItemWeatheringRenderer {
                 wetness,
                 itemMud,
                 ash,
-                glint,
                 config.enablePhysicalWear,
-                WeatheringTracker.emberAnimationPhase(),
-                WeatheringTracker.rainAnimationPhase(),
-                WeatheringTracker.glintAnimationPhase()
+                WeatheringTracker.emberAnimationPhase()
         );
 
-        if (params.isIdentity()) {
+        boolean needsTextureRewrite = !params.isIdentity();
+        if (!needsTextureRewrite && !applySunGlint && !applyRainSheen) {
             return;
         }
 
-        // Notify Minecraft's GUI TrackingItemStackRenderState cache whenever quantized state changes
-        renderState.appendModelIdentityElement(params);
+        if (needsTextureRewrite) {
+            renderState.appendModelIdentityElement(params);
+        }
+        if (applySunGlint || applyRainSheen) {
+            renderState.setAnimated();
+        }
 
         ItemStackRenderStateAccessor stateAccessor = (ItemStackRenderStateAccessor) renderState;
         int initialLayerCount = stateAccessor.gearWeathering$getActiveLayerCount();
@@ -140,11 +144,27 @@ public final class ItemWeatheringRenderer {
                 continue;
             }
 
-            rewriteLayer(renderState, layer, layerAcc, quads, params);
+            List<BakedQuad> normalizedQuadsForShimmer = null;
+            if (needsTextureRewrite) {
+                normalizedQuadsForShimmer = rewriteLayer(renderState, layer, layerAcc, quads, params);
+            } else if (applySunGlint || applyRainSheen) {
+                normalizedQuadsForShimmer = normalizeQuadsToUnitUv(quads);
+            }
+
+            if (normalizedQuadsForShimmer != null && !normalizedQuadsForShimmer.isEmpty()) {
+                if (applyRainSheen) {
+                    appendGpuShimmerLayer(renderState, layerAcc, normalizedQuadsForShimmer,
+                            WeatheringRenderTypes.itemRainSheen(wetness));
+                }
+                if (applySunGlint) {
+                    appendGpuShimmerLayer(renderState, layerAcc, normalizedQuadsForShimmer,
+                            WeatheringRenderTypes.itemSunGlint(sunlight));
+                }
+            }
         }
     }
 
-    private static void rewriteLayer(
+    private static List<BakedQuad> rewriteLayer(
             ItemStackRenderState state,
             ItemStackRenderState.LayerRenderState primaryLayer,
             LayerRenderStateAccessor primaryAcc,
@@ -158,15 +178,16 @@ public final class ItemWeatheringRenderer {
                     || sprite.contents().name().equals(MissingTextureAtlasSprite.getLocation())
                     || sprite.getU1() <= sprite.getU0()
                     || sprite.getV1() <= sprite.getV0()) {
-                return;
+                return null;
             }
             bySprite.computeIfAbsent(sprite, s -> new ArrayList<>()).add(quad);
         }
 
         if (bySprite.isEmpty()) {
-            return;
+            return null;
         }
 
+        List<BakedQuad> allRemapped = new ArrayList<>(originalQuads.size());
         boolean first = true;
         for (Map.Entry<TextureAtlasSprite, List<BakedQuad>> entry : bySprite.entrySet()) {
             TextureAtlasSprite sprite = entry.getKey();
@@ -176,6 +197,7 @@ public final class ItemWeatheringRenderer {
             }
 
             List<BakedQuad> remapped = remapQuads(entry.getValue(), sprite, asset);
+            allRemapped.addAll(remapped);
             if (first) {
                 originalQuads.clear();
                 originalQuads.addAll(remapped);
@@ -184,18 +206,62 @@ public final class ItemWeatheringRenderer {
             } else {
                 ItemStackRenderState.LayerRenderState extra = state.newLayer();
                 extra.setRenderType(RenderTypes.itemEntityTranslucentCull(asset.textureId()));
-                extra.setUsesBlockLight(primaryAcc.gearWeathering$getUsesBlockLight());
-                extra.setTransform(primaryAcc.gearWeathering$getTransform());
-                extra.setFoilType(primaryAcc.gearWeathering$getFoilType());
-                extra.setExtents(primaryAcc.gearWeathering$getExtents());
-                int[] tints = primaryAcc.gearWeathering$getTintLayers();
-                if (tints != null && tints.length > 0) {
-                    int[] copy = extra.prepareTintLayers(tints.length);
-                    System.arraycopy(tints, 0, copy, 0, tints.length);
-                }
+                copyLayerMetadata(extra, primaryAcc);
                 extra.prepareQuadList().addAll(remapped);
             }
         }
+        return allRemapped;
+    }
+
+    private static void appendGpuShimmerLayer(
+            ItemStackRenderState state,
+            LayerRenderStateAccessor sourceAcc,
+            List<BakedQuad> unitUvQuads,
+            RenderType shimmerType
+    ) {
+        ItemStackRenderState.LayerRenderState shimmerLayer = state.newLayer();
+        shimmerLayer.setRenderType(shimmerType);
+        shimmerLayer.setUsesBlockLight(sourceAcc.gearWeathering$getUsesBlockLight());
+        shimmerLayer.setTransform(sourceAcc.gearWeathering$getTransform());
+        shimmerLayer.setFoilType(ItemStackRenderState.FoilType.NONE);
+        shimmerLayer.setExtents(sourceAcc.gearWeathering$getExtents());
+        shimmerLayer.prepareQuadList().addAll(unitUvQuads);
+    }
+
+    private static void copyLayerMetadata(ItemStackRenderState.LayerRenderState target, LayerRenderStateAccessor source) {
+        target.setUsesBlockLight(source.gearWeathering$getUsesBlockLight());
+        target.setTransform(source.gearWeathering$getTransform());
+        target.setFoilType(source.gearWeathering$getFoilType());
+        target.setExtents(source.gearWeathering$getExtents());
+        int[] tints = source.gearWeathering$getTintLayers();
+        if (tints != null && tints.length > 0) {
+            int[] copy = target.prepareTintLayers(tints.length);
+            System.arraycopy(tints, 0, copy, 0, tints.length);
+        }
+    }
+
+    private static List<BakedQuad> normalizeQuadsToUnitUv(List<BakedQuad> quads) {
+        List<BakedQuad> result = new ArrayList<>(quads.size());
+        for (BakedQuad quad : quads) {
+            TextureAtlasSprite sprite = quad.sprite();
+            if (sprite == null || sprite.getU1() <= sprite.getU0() || sprite.getV1() <= sprite.getV0()) {
+                result.add(quad);
+                continue;
+            }
+            float u0 = sprite.getU0();
+            float uSpan = sprite.getU1() - u0;
+            float v0 = sprite.getV0();
+            float vSpan = sprite.getV1() - v0;
+            result.add(new BakedQuad(
+                    quad.position0(), quad.position1(), quad.position2(), quad.position3(),
+                    UVPair.pack(clamp01((UVPair.unpackU(quad.packedUV0()) - u0) / uSpan), clamp01((UVPair.unpackV(quad.packedUV0()) - v0) / vSpan)),
+                    UVPair.pack(clamp01((UVPair.unpackU(quad.packedUV1()) - u0) / uSpan), clamp01((UVPair.unpackV(quad.packedUV1()) - v0) / vSpan)),
+                    UVPair.pack(clamp01((UVPair.unpackU(quad.packedUV2()) - u0) / uSpan), clamp01((UVPair.unpackV(quad.packedUV2()) - v0) / vSpan)),
+                    UVPair.pack(clamp01((UVPair.unpackU(quad.packedUV3()) - u0) / uSpan), clamp01((UVPair.unpackV(quad.packedUV3()) - v0) / vSpan)),
+                    -1, quad.direction(), sprite, quad.shade(), quad.lightEmission()
+            ));
+        }
+        return result;
     }
 
     private static List<BakedQuad> remapQuads(

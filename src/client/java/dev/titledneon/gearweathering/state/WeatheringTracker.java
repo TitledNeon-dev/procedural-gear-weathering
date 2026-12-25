@@ -96,23 +96,6 @@ public final class WeatheringTracker {
         return (int) ((tickCounter / 10L) % WearParams.EMBER_PHASES);
     }
 
-    /** Smooth ~3.3-Hz downward sliding rain streaks across wet armor & weapons. */
-    public static int rainAnimationPhase() {
-        return (int) ((tickCounter / 6L) % WearParams.RAIN_PHASES);
-    }
-
-    /**
-     * Periodic sunlit metallic shimmer on 100% pristine gear:
-     * returns 1..6 during the 1.2s diagonal sweep, then 0 for a 1.8s natural pause.
-     */
-    public static int glintAnimationPhase() {
-        int cycleStep = (int) ((tickCounter / 4L) % 15L);
-        if (cycleStep < WearParams.GLINT_ACTIVE_PHASES) {
-            return cycleStep + 1;
-        }
-        return 0;
-    }
-
     public static void clear() {
         PLAYER_STATES.clear();
         tickCounter = 0L;

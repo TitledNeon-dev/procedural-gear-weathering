@@ -4,6 +4,7 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "SpriteContentsAccessor",
+    "EquipmentLayerRendererAccessor",
     "ItemStackRenderStateAccessor",
     "LayerRenderStateAccessor",
     "ItemModelResolverMixin",

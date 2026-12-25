@@ -13,19 +13,24 @@ import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Manages cached procedural GPU dynamic textures for items and armor overlays.
- * Automatically extracts pixel masks from whatever resource pack is active and frees
- * evicted GPU textures cleanly on LRU eviction or resource pack reload (F3+T).
+ * Manages cached procedural GPU dynamic textures for items and real alpha-masked armor overlays.
+ * Loads actual armor & item textures from whatever resource pack is active and frees evicted GPU
+ * textures cleanly on LRU eviction or resource pack reload (F3+T).
  */
 public final class ProceduralTextureManager {
     private static final AtomicInteger TEXTURE_SEQ = new AtomicInteger(1);
-    private static final Map<Identifier, SpriteSource> SPRITE_SOURCES = new ConcurrentHashMap<>();
+    private static final Map<Identifier, PixelSource> SPRITE_SOURCES = new ConcurrentHashMap<>();
+    private static final Map<Identifier, PixelSource> ARMOR_SOURCES = new ConcurrentHashMap<>();
 
     private static LruCache<ItemCacheKey, WeatheredItemAsset> itemCache = createItemCache();
     private static LruCache<ArmorCacheKey, WeatheredArmorAsset> armorCache = createArmorCache();
@@ -44,8 +49,8 @@ public final class ProceduralTextureManager {
             if (asset.overlayTextureId() != null) {
                 releaseTexture(asset.overlayTextureId());
             }
-            if (asset.emissiveTextureId() != null) {
-                releaseTexture(asset.emissiveTextureId());
+            if (asset.emberTextureId() != null) {
+                releaseTexture(asset.emberTextureId());
             }
         });
     }
@@ -60,7 +65,7 @@ public final class ProceduralTextureManager {
             return cached;
         }
 
-        SpriteSource source = getOrExtractSpriteSource(contents);
+        PixelSource source = getOrExtractSpriteSource(contents);
         if (source == null || source.mask.opaqueCount() == 0) {
             return null;
         }
@@ -95,40 +100,56 @@ public final class ProceduralTextureManager {
         return asset;
     }
 
-    public static WeatheredArmorAsset getOrCreateArmorAsset(boolean isLeggingsLayer, WearParams params, int seed) {
-        ArmorCacheKey key = new ArmorCacheKey(isLeggingsLayer, params, seed);
+    public static WeatheredArmorAsset getOrCreateArmorAsset(
+            Identifier baseArmorTextureId,
+            boolean isLeggingsLayer,
+            WearParams params,
+            int seed
+    ) {
+        ArmorCacheKey key = new ArmorCacheKey(baseArmorTextureId, isLeggingsLayer, params, seed);
         WeatheredArmorAsset cached = armorCache.get(key);
         if (cached != null) {
             return cached;
         }
 
-        boolean needsBaseOverlay = params.wearSeverity() > 0.0f
-                || params.frostLevel() > 0.0f
-                || params.bootSnowLevel() > 0.0f
-                || params.wetnessLevel() > 0.0f
-                || params.mudLevel() > 0.0f
-                || params.ashEmberLevel() > 0.0f;
-
-        Identifier overlayId = null;
-        if (needsBaseOverlay) {
-            int[] overlayArgb = ProceduralWearSynthesizer.synthesizeArmorOverlay(isLeggingsLayer, params, seed);
-            overlayId = uploadArgbTexture("dynamic/armor_" + TEXTURE_SEQ.getAndIncrement(), 64, 32, overlayArgb);
+        PixelSource armorSource = getOrLoadArmorSource(baseArmorTextureId);
+        if (armorSource == null || armorSource.mask.opaqueCount() == 0) {
+            return null;
         }
 
-        Identifier emissiveId = null;
-        if (params.needsEmissiveArmorPass()) {
-            int[] emissiveArgb = ProceduralWearSynthesizer.synthesizeArmorEmissive(params, seed);
-            emissiveId = uploadArgbTexture("dynamic/armor_emissive_" + TEXTURE_SEQ.getAndIncrement(), 64, 32, emissiveArgb);
+        int[] overlayArgb = ProceduralWearSynthesizer.synthesizeArmorOverlay(
+                armorSource.baseArgb,
+                armorSource.mask,
+                isLeggingsLayer,
+                params,
+                seed
+        );
+        Identifier overlayId = uploadArgbTexture(
+                "dynamic/armor_" + TEXTURE_SEQ.getAndIncrement(),
+                armorSource.width,
+                armorSource.height,
+                overlayArgb
+        );
+
+        Identifier emberId = null;
+        if (params.ashEmberLevel() > 0.0f) {
+            int[] emberArgb = ProceduralWearSynthesizer.synthesizeArmorEmbers(armorSource.mask, params, seed);
+            emberId = uploadArgbTexture(
+                    "dynamic/armor_ember_" + TEXTURE_SEQ.getAndIncrement(),
+                    armorSource.width,
+                    armorSource.height,
+                    emberArgb
+            );
         }
 
-        WeatheredArmorAsset asset = new WeatheredArmorAsset(overlayId, emissiveId);
+        WeatheredArmorAsset asset = new WeatheredArmorAsset(overlayId, emberId);
         armorCache.put(key, asset);
         return asset;
     }
 
-    private static SpriteSource getOrExtractSpriteSource(SpriteContents contents) {
+    private static PixelSource getOrExtractSpriteSource(SpriteContents contents) {
         Identifier name = contents.name();
-        SpriteSource existing = SPRITE_SOURCES.get(name);
+        PixelSource existing = SPRITE_SOURCES.get(name);
         if (existing != null) {
             return existing;
         }
@@ -144,18 +165,48 @@ public final class ProceduralTextureManager {
             return null;
         }
 
+        PixelSource source = extractPixelSource(original, width, height);
+        SPRITE_SOURCES.put(name, source);
+        return source;
+    }
+
+    private static PixelSource getOrLoadArmorSource(Identifier textureId) {
+        PixelSource existing = ARMOR_SOURCES.get(textureId);
+        if (existing != null) {
+            return existing;
+        }
+
+        Optional<Resource> resourceOpt = Minecraft.getInstance().getResourceManager().getResource(textureId);
+        if (resourceOpt.isEmpty()) {
+            return null;
+        }
+
+        try (InputStream stream = resourceOpt.get().open();
+             NativeImage image = NativeImage.read(stream)) {
+            int width = image.getWidth();
+            int height = image.getHeight();
+            if (width <= 0 || height <= 0) {
+                return null;
+            }
+            PixelSource source = extractPixelSource(image, width, height);
+            ARMOR_SOURCES.put(textureId, source);
+            return source;
+        } catch (IOException e) {
+            GearWeatheringClient.LOGGER.warn("Failed to read base armor texture {} for alpha masking", textureId, e);
+            return null;
+        }
+    }
+
+    private static PixelSource extractPixelSource(NativeImage image, int width, int height) {
         int[] argb = new int[width * height];
         for (int y = 0; y < height; y++) {
             int row = y * width;
             for (int x = 0; x < width; x++) {
-                argb[row + x] = original.getPixel(x, y);
+                argb[row + x] = image.getPixel(x, y);
             }
         }
-
         SpriteMask mask = SpriteMask.analyze(argb, width, height);
-        SpriteSource source = new SpriteSource(width, height, argb, mask);
-        SPRITE_SOURCES.put(name, source);
-        return source;
+        return new PixelSource(width, height, argb, mask);
     }
 
     private static Identifier uploadArgbTexture(String path, int width, int height, int[] argb) {
@@ -196,10 +247,12 @@ public final class ProceduralTextureManager {
 
     public static void clearAll() {
         SPRITE_SOURCES.clear();
+        ARMOR_SOURCES.clear();
         itemCache.clear();
         armorCache.clear();
         itemCache = createItemCache();
         armorCache = createArmorCache();
+        WeatheringRenderTypes.onResourceReload();
     }
 
     public static int cachedItemTextureCount() {
@@ -210,13 +263,13 @@ public final class ProceduralTextureManager {
         return armorCache.size();
     }
 
-    private record SpriteSource(int width, int height, int[] baseArgb, SpriteMask mask) {
+    private record PixelSource(int width, int height, int[] baseArgb, SpriteMask mask) {
     }
 
     private record ItemCacheKey(Identifier spriteName, WearParams params) {
     }
 
-    private record ArmorCacheKey(boolean isLeggingsLayer, WearParams params, int seed) {
+    private record ArmorCacheKey(Identifier baseArmorTexture, boolean isLeggingsLayer, WearParams params, int seed) {
     }
 
     public record WeatheredItemAsset(Identifier textureId, int width, int height, boolean[] chippedPixels) {
@@ -232,6 +285,6 @@ public final class ProceduralTextureManager {
         }
     }
 
-    public record WeatheredArmorAsset(Identifier overlayTextureId, Identifier emissiveTextureId) {
+    public record WeatheredArmorAsset(Identifier overlayTextureId, Identifier emberTextureId) {
     }
 }
