@@ -6,7 +6,8 @@ package dev.titledneon.gearweathering.sensor;
 public record EnvironmentSample(
         boolean inSnowfall,
         boolean inColdBiome,
-        boolean touchingSnowOrPowderSnow,
+        boolean walkingOnSnow,
+        boolean inPowderSnow,
         float heatSourceStrength,
         boolean inRain,
         boolean inWater,

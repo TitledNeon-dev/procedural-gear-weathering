@@ -8,13 +8,16 @@ public final class GearWeatheringState {
     public static final int NETHER_EMBER_DURATION_TICKS = 600;
 
     private float frostLevel;
+    private float bootSnowLevel;
     private float mudLevel;
     private float ashEmberLevel;
     private float wetnessLevel;
     private float sunlightExposure;
 
     private float lastFrostDelta;
+    private float lastBootSnowDelta;
     private float lastMudDelta;
+    private float lastWetnessDelta;
 
     private int emberTicksRemaining;
     private int lastHurtTime;
@@ -35,9 +38,25 @@ public final class GearWeatheringState {
         return lastFrostDelta;
     }
 
-    /** Returns true when frost is actively melting near a heat source (triggers steam particles). */
+    public float bootSnowLevel() {
+        return bootSnowLevel;
+    }
+
+    public void setBootSnowLevel(float value) {
+        float clamped = clamp01(value);
+        this.lastBootSnowDelta = clamped - this.bootSnowLevel;
+        this.bootSnowLevel = clamped;
+    }
+
+    public float lastBootSnowDelta() {
+        return lastBootSnowDelta;
+    }
+
+    /** Returns true when frost or boot snow is actively melting near a heat source (triggers steam). */
     public boolean isFrostMeltingRapidly() {
-        return frostLevel > 0.02f && lastFrostDelta < -0.015f;
+        boolean frostMelting = frostLevel > 0.02f && lastFrostDelta < -0.015f;
+        boolean bootSnowMelting = bootSnowLevel > 0.02f && lastBootSnowDelta < -0.018f;
+        return frostMelting || bootSnowMelting;
     }
 
     public float mudLevel() {
@@ -56,7 +75,7 @@ public final class GearWeatheringState {
 
     /** Returns true when mud is actively washing off in water or heavy rain. */
     public boolean isMudWashingOff() {
-        return mudLevel > 0.02f && lastMudDelta < -0.02f;
+        return mudLevel > 0.02f && lastMudDelta < -0.015f;
     }
 
     public float ashEmberLevel() {
@@ -72,7 +91,18 @@ public final class GearWeatheringState {
     }
 
     public void setWetnessLevel(float value) {
-        this.wetnessLevel = clamp01(value);
+        float clamped = clamp01(value);
+        this.lastWetnessDelta = clamped - this.wetnessLevel;
+        this.wetnessLevel = clamped;
+    }
+
+    public float lastWetnessDelta() {
+        return lastWetnessDelta;
+    }
+
+    /** Returns true when wet gear is steaming dry near fire/campfire/furnace. */
+    public boolean isDryingRapidly() {
+        return wetnessLevel > 0.08f && lastWetnessDelta < -0.025f;
     }
 
     public float sunlightExposure() {
@@ -123,18 +153,7 @@ public final class GearWeatheringState {
     }
 
     public boolean hasActiveWeathering() {
-        return frostLevel > 0.01f || mudLevel > 0.01f || ashEmberLevel > 0.01f;
-    }
-
-    /**
-     * Quantizes a continuous [0..1] weathering level into discrete cache steps
-     * so procedural overlays are regenerated only when visually meaningful.
-     */
-    public static int quantize(float level, int steps) {
-        if (steps <= 1 || level <= 0.0f) {
-            return 0;
-        }
-        return Math.min(steps, Math.round(clamp01(level) * steps));
+        return frostLevel > 0.01f || bootSnowLevel > 0.01f || wetnessLevel > 0.01f || mudLevel > 0.01f || ashEmberLevel > 0.01f;
     }
 
     private static float clamp01(float value) {

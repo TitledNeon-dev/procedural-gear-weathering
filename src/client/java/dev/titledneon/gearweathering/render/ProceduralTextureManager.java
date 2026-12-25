@@ -39,11 +39,13 @@ public final class ProceduralTextureManager {
     }
 
     private static LruCache<ArmorCacheKey, WeatheredArmorAsset> createArmorCache() {
-        int maxEntries = Math.max(32, GearWeatheringClient.config().maxOverlayCacheEntries / 2);
+        int maxEntries = Math.max(64, GearWeatheringClient.config().maxOverlayCacheEntries / 2);
         return new LruCache<>(maxEntries, asset -> {
-            releaseTexture(asset.overlayTextureId());
-            if (asset.emberEmissiveTextureId() != null) {
-                releaseTexture(asset.emberEmissiveTextureId());
+            if (asset.overlayTextureId() != null) {
+                releaseTexture(asset.overlayTextureId());
+            }
+            if (asset.emissiveTextureId() != null) {
+                releaseTexture(asset.emissiveTextureId());
             }
         });
     }
@@ -100,13 +102,23 @@ public final class ProceduralTextureManager {
             return cached;
         }
 
-        int[] overlayArgb = ProceduralWearSynthesizer.synthesizeArmorOverlay(isLeggingsLayer, params, seed);
-        Identifier overlayId = uploadArgbTexture("dynamic/armor_" + TEXTURE_SEQ.getAndIncrement(), 64, 32, overlayArgb);
+        boolean needsBaseOverlay = params.wearSeverity() > 0.0f
+                || params.frostLevel() > 0.0f
+                || params.bootSnowLevel() > 0.0f
+                || params.wetnessLevel() > 0.0f
+                || params.mudLevel() > 0.0f
+                || params.ashEmberLevel() > 0.0f;
+
+        Identifier overlayId = null;
+        if (needsBaseOverlay) {
+            int[] overlayArgb = ProceduralWearSynthesizer.synthesizeArmorOverlay(isLeggingsLayer, params, seed);
+            overlayId = uploadArgbTexture("dynamic/armor_" + TEXTURE_SEQ.getAndIncrement(), 64, 32, overlayArgb);
+        }
 
         Identifier emissiveId = null;
-        if (params.ashEmberLevel() > 0.0f) {
-            int[] emberArgb = ProceduralWearSynthesizer.synthesizeArmorEmberEmissive(params, seed);
-            emissiveId = uploadArgbTexture("dynamic/armor_ember_" + TEXTURE_SEQ.getAndIncrement(), 64, 32, emberArgb);
+        if (params.needsEmissiveArmorPass()) {
+            int[] emissiveArgb = ProceduralWearSynthesizer.synthesizeArmorEmissive(params, seed);
+            emissiveId = uploadArgbTexture("dynamic/armor_emissive_" + TEXTURE_SEQ.getAndIncrement(), 64, 32, emissiveArgb);
         }
 
         WeatheredArmorAsset asset = new WeatheredArmorAsset(overlayId, emissiveId);
@@ -220,6 +232,6 @@ public final class ProceduralTextureManager {
         }
     }
 
-    public record WeatheredArmorAsset(Identifier overlayTextureId, Identifier emberEmissiveTextureId) {
+    public record WeatheredArmorAsset(Identifier overlayTextureId, Identifier emissiveTextureId) {
     }
 }

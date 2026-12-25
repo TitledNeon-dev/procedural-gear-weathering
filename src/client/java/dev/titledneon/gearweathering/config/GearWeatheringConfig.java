@@ -21,6 +21,7 @@ public final class GearWeatheringConfig {
 
     // Environmental weathering toggles
     public boolean enableFrost = true;
+    public boolean enableRainWetness = true;
     public boolean enableMud = true;
     public boolean enableNetherAsh = true;
     public boolean enableWeatheringParticles = true;
@@ -33,7 +34,7 @@ public final class GearWeatheringConfig {
 
     // Performance tuning
     public int sensorUpdateIntervalTicks = 5;
-    public int maxOverlayCacheEntries = 256;
+    public int maxOverlayCacheEntries = 384;
 
     public static Path configPath() {
         return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);

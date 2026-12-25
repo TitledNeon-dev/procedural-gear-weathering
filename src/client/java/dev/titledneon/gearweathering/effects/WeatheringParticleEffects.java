@@ -13,8 +13,8 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Pure client-side particle feedback for environmental weathering and physical wear:
- * melting frost steam, mud wash droplets, 30s smoldering Nether embers,
- * critical durability mining sparks, and anvil repair forge bursts.
+ * melting frost/snow steam, rain droplets dripping off wet armor, mud wash droplets,
+ * 30s smoldering Nether embers, critical durability mining sparks, and anvil repair forge bursts.
  */
 public final class WeatheringParticleEffects {
     private WeatheringParticleEffects() {
@@ -29,12 +29,14 @@ public final class WeatheringParticleEffects {
         double y = player.getY();
         double z = player.getZ();
 
-        // 1. Melting frost steam near campfires / furnaces
-        if (GearWeatheringClient.config().enableFrost && state.isFrostMeltingRapidly()) {
+        // 1. Melting frost / boot snow / rapid campfire drying steam
+        boolean steaming = (GearWeatheringClient.config().enableFrost && state.isFrostMeltingRapidly())
+                || (GearWeatheringClient.config().enableRainWetness && state.isDryingRapidly());
+        if (steaming) {
             int count = random.nextFloat() < 0.75f ? 2 : 1;
             for (int i = 0; i < count; i++) {
                 double ox = (random.nextDouble() - 0.5) * 0.75;
-                double oy = 0.95 + random.nextDouble() * 0.75;
+                double oy = 0.85 + random.nextDouble() * 0.80;
                 double oz = (random.nextDouble() - 0.5) * 0.75;
                 level.addParticle(
                         ParticleTypes.WHITE_SMOKE,
@@ -46,7 +48,22 @@ public final class WeatheringParticleEffects {
             }
         }
 
-        // 2. Mud washing off in river or rain
+        // 2. Rain & river water droplets dripping steadily off wet armor and shoulders
+        float wetness = isLocalPlayer ? DebugWeatheringOverrides.effectiveWetness(state) : state.wetnessLevel();
+        if (GearWeatheringClient.config().enableRainWetness && wetness > 0.22f && !player.isInWater()) {
+            if (random.nextFloat() < (0.28f + wetness * 0.55f)) {
+                double ox = (random.nextDouble() - 0.5) * 0.78;
+                double oy = 0.55 + random.nextDouble() * 1.15;
+                double oz = (random.nextDouble() - 0.5) * 0.78;
+                level.addParticle(
+                        ParticleTypes.FALLING_WATER,
+                        x + ox, y + oy, z + oz,
+                        0.0, -0.02, 0.0
+                );
+            }
+        }
+
+        // 3. Mud washing off in river or rain
         if (GearWeatheringClient.config().enableMud && state.isMudWashingOff() && random.nextFloat() < 0.65f) {
             double ox = (random.nextDouble() - 0.5) * 0.55;
             double oy = 0.1 + random.nextDouble() * 0.55;
@@ -60,7 +77,7 @@ public final class WeatheringParticleEffects {
             );
         }
 
-        // 3. Smoldering Nether ash and glowing embers (30 seconds after Nether combat)
+        // 4. Smoldering Nether ash and glowing embers (30 seconds after Nether combat)
         float ashLevel = isLocalPlayer ? DebugWeatheringOverrides.effectiveAsh(state) : state.ashEmberLevel();
         if (GearWeatheringClient.config().enableNetherAsh && ashLevel > 0.06f) {
             if (random.nextFloat() < (0.25f + ashLevel * 0.55f)) {

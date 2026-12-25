@@ -47,14 +47,19 @@ public final class WeatheringSensor {
         boolean inRain = rainingGlobally && canSeeSky && precip == Biome.Precipitation.RAIN;
         boolean inColdBiome = biome.coldEnoughToSnow(headPos, seaLevel);
 
-        // Snow / powder snow contact
+        // Distinguish ground snow (coats boots/ankles only) from powder snow immersion (freezes whole body)
         BlockState atFeet = level.getBlockState(feetPos);
+        BlockState atBody = level.getBlockState(SCRATCH_POS.set(px, py + 1, pz));
         BlockState belowFeet = level.getBlockState(SCRATCH_POS.set(px, py - 1, pz));
-        boolean touchingSnow = player.getTicksFrozen() > 0
+
+        boolean inPowderSnow = player.getTicksFrozen() > 20
                 || atFeet.is(Blocks.POWDER_SNOW)
-                || atFeet.is(Blocks.SNOW)
-                || belowFeet.is(Blocks.POWDER_SNOW)
+                || atBody.is(Blocks.POWDER_SNOW);
+
+        boolean walkingOnSnow = atFeet.is(Blocks.SNOW)
                 || belowFeet.is(Blocks.SNOW_BLOCK)
+                || belowFeet.is(Blocks.POWDER_SNOW)
+                || belowFeet.is(Blocks.SNOW)
                 || belowFeet.is(Blocks.ICE)
                 || belowFeet.is(Blocks.PACKED_ICE)
                 || belowFeet.is(Blocks.BLUE_ICE);
@@ -94,13 +99,14 @@ public final class WeatheringSensor {
             }
         }
 
-        // Sunlight exposure (for 100% durability sunlit metallic glint)
+        // Sunlight exposure (for 100% durability pristine metallic glint)
         float sunlightExposure = computeSunlightExposure(level, headPos, inNether);
 
         return new EnvironmentSample(
                 inSnowfall,
                 inColdBiome,
-                touchingSnow,
+                walkingOnSnow,
+                inPowderSnow,
                 heatStrength,
                 inRain,
                 inWater,
@@ -182,19 +188,18 @@ public final class WeatheringSensor {
             return 0.0f;
         }
         long timeOfDay = Math.floorMod(level.getDayTime(), 24000L);
-        // Daylight window ~0..12500 (peak around noon = 6000)
         if (timeOfDay > 13000L && timeOfDay < 23200L) {
             return 0.0f;
         }
         float dayFactor;
         if (timeOfDay <= 13000L) {
             float distFromNoon = Math.abs(timeOfDay - 6000L) / 7000.0f;
-            dayFactor = Math.max(0.15f, 1.0f - distFromNoon * 0.85f);
+            dayFactor = Math.max(0.20f, 1.0f - distFromNoon * 0.80f);
         } else {
-            dayFactor = 0.25f;
+            dayFactor = 0.28f;
         }
         float skyFactor = skyLight / 15.0f;
-        float rainAttenuation = 1.0f - level.getRainLevel(1.0f) * 0.75f;
+        float rainAttenuation = 1.0f - level.getRainLevel(1.0f) * 0.78f;
         return Math.max(0.0f, Math.min(1.0f, skyFactor * dayFactor * rainAttenuation));
     }
 }

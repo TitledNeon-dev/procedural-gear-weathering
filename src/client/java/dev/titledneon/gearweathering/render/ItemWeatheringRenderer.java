@@ -29,8 +29,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Applies procedural wear (glint, scratches, cracks, 3D silhouette edge chipping)
- * and environmental weathering (frost, mud, Nether ash/embers) to any rendered gear item.
+ * Applies procedural wear (animated sunlit glint, scratches, cracks, 3D silhouette edge chipping)
+ * and environmental weathering (blizzard frost, rain wetness streaks, mud, Nether ash/embers)
+ * to any rendered gear item.
  */
 public final class ItemWeatheringRenderer {
     private ItemWeatheringRenderer() {
@@ -64,6 +65,7 @@ public final class ItemWeatheringRenderer {
 
         // 2. Environmental weathering levels
         float frost = 0.0f;
+        float wetness = 0.0f;
         float mud = 0.0f;
         float ash = 0.0f;
         float glint = 0.0f;
@@ -71,6 +73,9 @@ public final class ItemWeatheringRenderer {
         if (envState != null) {
             frost = config.enableFrost
                     ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveFrost(envState) : envState.frostLevel())
+                    : 0.0f;
+            wetness = config.enableRainWetness
+                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveWetness(envState) : envState.wetnessLevel())
                     : 0.0f;
             mud = config.enableMud
                     ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveMud(envState) : envState.mudLevel())
@@ -84,6 +89,7 @@ public final class ItemWeatheringRenderer {
         } else if (isLocalPlayer && DebugWeatheringOverrides.hasAnyOverride()) {
             GearWeatheringState empty = new GearWeatheringState();
             frost = config.enableFrost ? DebugWeatheringOverrides.effectiveFrost(empty) : 0.0f;
+            wetness = config.enableRainWetness ? DebugWeatheringOverrides.effectiveWetness(empty) : 0.0f;
             mud = config.enableMud ? DebugWeatheringOverrides.effectiveMud(empty) : 0.0f;
             ash = config.enableNetherAsh ? DebugWeatheringOverrides.effectiveAsh(empty) : 0.0f;
             if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
@@ -91,18 +97,22 @@ public final class ItemWeatheringRenderer {
             }
         }
 
-        // Held tools & weapons get lighter mud than boots unless heavily muddied
+        // Held tools & weapons get lighter mud than boots unless heavily muddied; bootSnow stays on armor boots only
         float itemMud = mud * 0.65f;
 
         WearParams params = WearParams.quantized(
                 stage,
                 remainingRatio,
                 frost,
+                0.0f,
+                wetness,
                 itemMud,
                 ash,
                 glint,
                 config.enablePhysicalWear,
-                WeatheringTracker.emberAnimationPhase()
+                WeatheringTracker.emberAnimationPhase(),
+                WeatheringTracker.rainAnimationPhase(),
+                WeatheringTracker.glintAnimationPhase()
         );
 
         if (params.isIdentity()) {
@@ -141,7 +151,6 @@ public final class ItemWeatheringRenderer {
             List<BakedQuad> originalQuads,
             WearParams params
     ) {
-        // Group quads by TextureAtlasSprite so even multi-sprite custom 3D models keep exact UVs
         Map<TextureAtlasSprite, List<BakedQuad>> bySprite = new LinkedHashMap<>();
         for (BakedQuad quad : originalQuads) {
             TextureAtlasSprite sprite = quad.sprite();
@@ -211,7 +220,7 @@ public final class ItemWeatheringRenderer {
             float nu3 = clamp01((UVPair.unpackU(quad.packedUV3()) - u0) / uSpan);
             float nv3 = clamp01((UVPair.unpackV(quad.packedUV3()) - v0) / vSpan);
 
-            // Real 3D silhouette edge chipping: drop extruded side-bevel quads sitting on chipped pixels!
+            // Real 3D silhouette edge chipping: drop extruded side-bevel quads sitting on chipped pixels
             if (asset.hasChippedPixels() && isSideBevelDirection(quad.direction())) {
                 float midU = (nu0 + nu1 + nu2 + nu3) * 0.25f;
                 float midV = (nv0 + nv1 + nv2 + nv3) * 0.25f;

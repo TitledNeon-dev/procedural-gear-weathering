@@ -36,7 +36,7 @@ public final class GearWeatheringCommand {
                 .then(ClientCommandManager.literal("preview")
                         .then(ClientCommandManager.literal("clear").executes(ctx -> {
                             DebugWeatheringOverrides.clearAll();
-                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Preview overrides cleared.").withStyle(ChatFormatting.GREEN));
+                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Предпросмотр сброшен — включён живой расчёт из чанка.").withStyle(ChatFormatting.GREEN));
                             return 1;
                         }))
                         .then(ClientCommandManager.literal("frost")
@@ -44,7 +44,31 @@ public final class GearWeatheringCommand {
                                         .executes(ctx -> {
                                             int pct = IntegerArgumentType.getInteger(ctx, "percent");
                                             DebugWeatheringOverrides.setFrost(pct / 100.0f);
-                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Frost preview set to " + pct + "%.").withStyle(ChatFormatting.AQUA));
+                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Метельный иней (плечи/шлем/оружие): " + pct + "%.").withStyle(ChatFormatting.AQUA));
+                                            return 1;
+                                        })))
+                        .then(ClientCommandManager.literal("bootsnow")
+                                .then(ClientCommandManager.argument("percent", IntegerArgumentType.integer(0, 100))
+                                        .executes(ctx -> {
+                                            int pct = IntegerArgumentType.getInteger(ctx, "percent");
+                                            DebugWeatheringOverrides.setBootSnow(pct / 100.0f);
+                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Снег на сапогах/ногах: " + pct + "%.").withStyle(ChatFormatting.WHITE));
+                                            return 1;
+                                        })))
+                        .then(ClientCommandManager.literal("rain")
+                                .then(ClientCommandManager.argument("percent", IntegerArgumentType.integer(0, 100))
+                                        .executes(ctx -> {
+                                            int pct = IntegerArgumentType.getInteger(ctx, "percent");
+                                            DebugWeatheringOverrides.setWetness(pct / 100.0f);
+                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Мокрое снаряжение / капли дождя: " + pct + "%.").withStyle(ChatFormatting.BLUE));
+                                            return 1;
+                                        })))
+                        .then(ClientCommandManager.literal("wet")
+                                .then(ClientCommandManager.argument("percent", IntegerArgumentType.integer(0, 100))
+                                        .executes(ctx -> {
+                                            int pct = IntegerArgumentType.getInteger(ctx, "percent");
+                                            DebugWeatheringOverrides.setWetness(pct / 100.0f);
+                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Мокрое снаряжение / капли дождя: " + pct + "%.").withStyle(ChatFormatting.BLUE));
                                             return 1;
                                         })))
                         .then(ClientCommandManager.literal("mud")
@@ -52,7 +76,7 @@ public final class GearWeatheringCommand {
                                         .executes(ctx -> {
                                             int pct = IntegerArgumentType.getInteger(ctx, "percent");
                                             DebugWeatheringOverrides.setMud(pct / 100.0f);
-                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Mud preview set to " + pct + "%.").withStyle(ChatFormatting.GOLD));
+                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Грязь на сапогах и ногах: " + pct + "%.").withStyle(ChatFormatting.GOLD));
                                             return 1;
                                         })))
                         .then(ClientCommandManager.literal("ash")
@@ -60,7 +84,7 @@ public final class GearWeatheringCommand {
                                         .executes(ctx -> {
                                             int pct = IntegerArgumentType.getInteger(ctx, "percent");
                                             DebugWeatheringOverrides.setAsh(pct / 100.0f);
-                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Nether ash/ember preview set to " + pct + "%.").withStyle(ChatFormatting.RED));
+                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Пепел и тлеющие угли Незера: " + pct + "%.").withStyle(ChatFormatting.RED));
                                             return 1;
                                         })))
                         .then(ClientCommandManager.literal("sunlight")
@@ -68,12 +92,15 @@ public final class GearWeatheringCommand {
                                         .executes(ctx -> {
                                             int pct = IntegerArgumentType.getInteger(ctx, "percent");
                                             DebugWeatheringOverrides.setSunlight(pct / 100.0f);
-                                            ctx.getSource().sendFeedback(Component.literal("[GearWeathering] Sunlight glint preview set to " + pct + "%.").withStyle(ChatFormatting.YELLOW));
+                                            ctx.getSource().sendFeedback(Component.literal(
+                                                    "[GearWeathering] Солнечный блик: " + pct + "% (бегущая вспышка на 100% целых инструментах, оружии и броне)."
+                                            ).withStyle(ChatFormatting.YELLOW));
                                             return 1;
                                         }))))
                 .then(ClientCommandManager.literal("toggle")
                         .then(toggleFlag("all"))
                         .then(toggleFlag("frost"))
+                        .then(toggleFlag("rain"))
                         .then(toggleFlag("mud"))
                         .then(toggleFlag("ash"))
                         .then(toggleFlag("wear"))
@@ -89,6 +116,7 @@ public final class GearWeatheringCommand {
             switch (flag) {
                 case "all" -> { cfg.enabled = !cfg.enabled; newValue = cfg.enabled; }
                 case "frost" -> { cfg.enableFrost = !cfg.enableFrost; newValue = cfg.enableFrost; }
+                case "rain" -> { cfg.enableRainWetness = !cfg.enableRainWetness; newValue = cfg.enableRainWetness; }
                 case "mud" -> { cfg.enableMud = !cfg.enableMud; newValue = cfg.enableMud; }
                 case "ash" -> { cfg.enableNetherAsh = !cfg.enableNetherAsh; newValue = cfg.enableNetherAsh; }
                 case "wear" -> { cfg.enablePhysicalWear = !cfg.enablePhysicalWear; newValue = cfg.enablePhysicalWear; }
@@ -113,17 +141,19 @@ public final class GearWeatheringCommand {
         GearWeatheringState state = player != null ? WeatheringTracker.getOrCreate(player.getUUID()) : new GearWeatheringState();
 
         int frostPct = Math.round(DebugWeatheringOverrides.effectiveFrost(state) * 100.0f);
+        int bootSnowPct = Math.round(DebugWeatheringOverrides.effectiveBootSnow(state) * 100.0f);
+        int wetPct = Math.round(DebugWeatheringOverrides.effectiveWetness(state) * 100.0f);
         int mudPct = Math.round(DebugWeatheringOverrides.effectiveMud(state) * 100.0f);
         int ashPct = Math.round(DebugWeatheringOverrides.effectiveAsh(state) * 100.0f);
         int sunPct = Math.round(DebugWeatheringOverrides.effectiveSunlight(state) * 100.0f);
 
         source.sendFeedback(Component.literal(String.format(
-                "[GearWeathering] Enabled=%s | Frost=%d%% | Mud=%d%% | Ash=%d%% | Sun=%d%% | Cache=%d items, %d armor%s",
+                "[GearWeathering] %s | Frost=%d%% | BootSnow=%d%% | Rain/Wet=%d%% | Mud=%d%% | Ash=%d%% | Sun=%d%% | Cache=%d/%d%s",
                 GearWeatheringClient.config().enabled ? "ON" : "OFF",
-                frostPct, mudPct, ashPct, sunPct,
+                frostPct, bootSnowPct, wetPct, mudPct, ashPct, sunPct,
                 ProceduralTextureManager.cachedItemTextureCount(),
                 ProceduralTextureManager.cachedArmorTextureCount(),
-                DebugWeatheringOverrides.hasAnyOverride() ? " (PREVIEW OVERRIDE ACTIVE)" : ""
+                DebugWeatheringOverrides.hasAnyOverride() ? " (PREVIEW)" : ""
         )).withStyle(ChatFormatting.AQUA));
         return 1;
     }
@@ -131,7 +161,7 @@ public final class GearWeatheringCommand {
     private static int reloadMod(FabricClientCommandSource source) {
         GearWeatheringClient.reloadConfig();
         ProceduralTextureManager.clearAll();
-        source.sendFeedback(Component.literal("[GearWeathering] Config reloaded and procedural texture cache cleared.")
+        source.sendFeedback(Component.literal("[GearWeathering] Конфиг перезагружен, кэш процедурных текстур очищен.")
                 .withStyle(ChatFormatting.GREEN));
         return 1;
     }

@@ -4,112 +4,148 @@ import dev.titledneon.gearweathering.state.GearWeatheringState;
 
 /**
  * Pure simulation step updating a player's {@link GearWeatheringState} from an {@link EnvironmentSample}.
- * Decoupled from Minecraft world classes for deterministic behavior and fast unit testing.
+ *
+ * <p>Physical pacing rules:
+ * <ul>
+ *   <li>Walking in a clear snowy biome coats ONLY boots & lower shins gradually (~20-25s).</li>
+ *   <li>Upper-body & blade hoarfrost accumulates ONLY during active snowfall (~35-40s) or powder snow freezing.</li>
+ *   <li>Rain visibly wets armor & weapons over ~16-18s (instant ~2s in rivers), with dripping water particles.</li>
+ *   <li>Campfires, furnaces, fire, and lava melt frost/boot-snow and dry rain with steam.</li>
+ * </ul>
  */
 public final class WeatheringSimulator {
     private WeatheringSimulator() {
     }
 
-    /**
-     * Advances weathering levels over {@code elapsedTicks} (e.g., 5 ticks = 0.25 seconds).
-     */
     public static void step(
             GearWeatheringState state,
             EnvironmentSample sample,
             int elapsedTicks,
             boolean enableFrost,
+            boolean enableRainWetness,
             boolean enableMud,
             boolean enableNetherAsh
     ) {
         float dtSeconds = Math.max(0.05f, elapsedTicks / 20.0f);
 
-        // --- Wetness ---
-        float wetness = state.wetnessLevel();
-        if (sample.inWater()) {
-            wetness = Math.min(1.0f, wetness + 0.90f * dtSeconds);
-        } else if (sample.inRain()) {
-            wetness = Math.min(1.0f, wetness + 0.22f * dtSeconds);
+        // --- 1. Rain & Water Wetness ---
+        if (!enableRainWetness) {
+            state.setWetnessLevel(0.0f);
         } else {
-            float dryRate = 0.04f + sample.heatSourceStrength() * 0.28f + (sample.inNether() ? 0.35f : 0.0f);
-            wetness = Math.max(0.0f, wetness - dryRate * dtSeconds);
+            float wetness = state.wetnessLevel();
+            if (sample.inWater()) {
+                wetness += 0.55f * dtSeconds; // River soaks gear in ~2s
+            } else if (sample.inRain()) {
+                wetness += 0.060f * dtSeconds; // Rain visibly wets armor/gear over ~16-17s
+            } else {
+                float dryRate = 0.028f + sample.heatSourceStrength() * 0.24f + (sample.inNether() ? 0.35f : 0.0f);
+                wetness -= dryRate * dtSeconds;
+            }
+            state.setWetnessLevel(wetness);
         }
-        state.setWetnessLevel(wetness);
 
-        // --- Sunlight exposure (for 100% durability pristine metal glint) ---
+        // --- Sunlight exposure (for 100% durability pristine metallic glint) ---
         state.setSunlightExposure(sample.sunlightExposure());
 
-        // --- 1. Frost (blizzard / powder snow accumulation; campfires & furnaces melt it with steam) ---
+        // --- 2. Ground Snow on Boots & Lower Shins vs Blizzard Frost on Shoulders/Helmet/Blade ---
         if (!enableFrost) {
+            state.setBootSnowLevel(0.0f);
             state.setFrostLevel(0.0f);
         } else {
+            // 2a. Boot & lower-leg snow: walking through snow blocks / snow layers in a cold biome
+            float bootSnow = state.bootSnowLevel();
+            if (sample.heatSourceStrength() > 0.05f || sample.inNether() || sample.onFireOrNearLava()) {
+                float meltRate = 0.20f + sample.heatSourceStrength() * 0.42f + (sample.onFireOrNearLava() ? 0.60f : 0.0f);
+                bootSnow -= meltRate * dtSeconds;
+            } else if (sample.inWater()) {
+                bootSnow -= 0.50f * dtSeconds;
+            } else if (sample.inRain()) {
+                bootSnow -= 0.14f * dtSeconds;
+            } else if (sample.inPowderSnow()) {
+                bootSnow += 0.12f * dtSeconds; // Deep powder snow coats legs quickly (~8s)
+            } else if (sample.walkingOnSnow()) {
+                // Gradual buildup ONLY while walking on snow (~22s moving, ~100s standing still)
+                float snowRate = sample.movingOnGround() ? 0.045f : 0.010f;
+                if (sample.inSnowfall()) {
+                    snowRate += 0.018f;
+                }
+                bootSnow += snowRate * dtSeconds;
+            } else if (sample.inSnowfall()) {
+                // Snowfall gently dusts boots even on stone/wood paths
+                bootSnow += 0.020f * dtSeconds;
+            } else if (!sample.inColdBiome()) {
+                bootSnow -= 0.040f * dtSeconds; // Warm biome melts boot snow
+            } else {
+                // Stepping onto dry indoor/stone ground in cold biome shakes snow off gently
+                bootSnow -= (sample.movingOnGround() ? 0.015f : 0.004f) * dtSeconds;
+            }
+            state.setBootSnowLevel(bootSnow);
+
+            // 2b. Blizzard hoarfrost on helmet, shoulders & sword guard:
+            // ONLY grows during actual snowfall or freezing inside powder snow!
             float frost = state.frostLevel();
             if (sample.heatSourceStrength() > 0.05f || sample.inNether() || sample.onFireOrNearLava()) {
-                float meltRate = 0.22f + sample.heatSourceStrength() * 0.45f + (sample.onFireOrNearLava() ? 0.65f : 0.0f);
+                float meltRate = 0.18f + sample.heatSourceStrength() * 0.42f + (sample.onFireOrNearLava() ? 0.65f : 0.0f);
                 frost -= meltRate * dtSeconds;
             } else if (sample.inWater()) {
-                frost -= 0.30f * dtSeconds;
-            } else {
+                frost -= 0.35f * dtSeconds;
+            } else if (sample.inRain()) {
+                frost -= 0.10f * dtSeconds;
+            } else if (sample.inSnowfall() || sample.inPowderSnow()) {
                 float accumulate = 0.0f;
                 if (sample.inSnowfall()) {
-                    accumulate += 0.085f; // ~12s in blizzard to full frost
+                    accumulate += 0.026f; // Gradual ~38s in a blizzard to full shoulder frost!
                 }
-                if (sample.touchingSnowOrPowderSnow()) {
-                    accumulate += 0.14f;
+                if (sample.inPowderSnow()) {
+                    accumulate += 0.070f; // Freezing inside powder snow (~14s)
                 }
-                if (accumulate > 0.0f) {
-                    frost += accumulate * dtSeconds;
-                } else if (!sample.inColdBiome()) {
-                    // Warm / temperate biomes slowly thaw frost naturally
-                    frost -= 0.045f * dtSeconds;
-                } else {
-                    // Cold dry biome holds frost very gently with slight sublimation
-                    frost -= 0.005f * dtSeconds;
-                }
+                frost += accumulate * dtSeconds;
+            } else if (!sample.inColdBiome()) {
+                frost -= 0.038f * dtSeconds;
+            } else {
+                // Clear sky in cold biome: frost never grows on shoulders, gently sublimates away
+                frost -= 0.008f * dtSeconds;
             }
             state.setFrostLevel(frost);
         }
 
-        // --- 2. Swamp Mud (accumulates on boots/legs in swamps & mud; washes off in rivers or rain) ---
+        // --- 3. Swamp Mud (accumulates on boots/legs in swamps & mud; washes off in rivers or rain) ---
         if (!enableMud) {
             state.setMudLevel(0.0f);
         } else {
             float mud = state.mudLevel();
             if (sample.inWater()) {
-                mud -= 0.55f * dtSeconds; // River quickly washes boots clean (~2s)
+                mud -= 0.50f * dtSeconds;
             } else if (sample.inRain() && !sample.inSwampOrMud()) {
-                mud -= 0.18f * dtSeconds; // Rain washes mud off steadily (~5-6s)
+                mud -= 0.14f * dtSeconds;
             } else if (sample.inSwampOrMud()) {
-                float mudRate = sample.movingOnGround() ? 0.18f : 0.04f;
+                float mudRate = sample.movingOnGround() ? 0.095f : 0.020f; // ~10-11s running through swamp
                 mud += mudRate * dtSeconds;
             } else if (sample.inRain()) {
-                // Standing in rain while still on mud caps slow wash/balance
-                mud -= 0.04f * dtSeconds;
+                mud -= 0.03f * dtSeconds;
             } else {
-                // Dried mud flakes off very slowly while walking on dry ground
-                mud -= (sample.movingOnGround() ? 0.010f : 0.002f) * dtSeconds;
+                mud -= (sample.movingOnGround() ? 0.008f : 0.002f) * dtSeconds;
             }
             state.setMudLevel(mud);
         }
 
-        // --- 3. Nether Ash & Smoldering Embers (30s = 600 ticks after combat in Nether) ---
+        // --- 4. Nether Ash & Smoldering Embers (30s = 600 ticks after combat in Nether) ---
         if (!enableNetherAsh) {
             state.decayEmbers(GearWeatheringState.NETHER_EMBER_DURATION_TICKS);
         } else {
             if (sample.inWater()) {
-                // Water rapidly quenches smoldering embers
                 state.decayEmbers(elapsedTicks * 12);
+            } else if (sample.inRain()) {
+                state.decayEmbers(elapsedTicks * 4);
             } else if (sample.inNether() && sample.combatActive()) {
-                // Full 30-second ember afterglow on combat in the Nether!
                 state.triggerNetherEmbers();
             } else if (sample.onFireOrNearLava()) {
-                // Standing right next to lava/fire softly ignites brief ash/embers (~12s)
                 state.boostNetherEmbers(240);
                 state.decayEmbers(elapsedTicks);
             } else if (sample.inNether() && sample.movingOnGround()) {
-                // Ambient Nether ash keeps a faint ~20% soot layer while exploring
                 state.decayEmbers(elapsedTicks);
                 if (state.ashEmberLevel() < 0.22f) {
-                    state.setAshEmberLevel(Math.min(0.22f, state.ashEmberLevel() + 0.03f * dtSeconds));
+                    state.setAshEmberLevel(Math.min(0.22f, state.ashEmberLevel() + 0.025f * dtSeconds));
                 }
             } else {
                 state.decayEmbers(elapsedTicks);

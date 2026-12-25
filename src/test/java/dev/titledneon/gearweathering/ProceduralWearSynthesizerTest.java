@@ -8,9 +8,11 @@ import dev.titledneon.gearweathering.state.DurabilityStage;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProceduralWearSynthesizerTest {
@@ -22,7 +24,6 @@ class ProceduralWearSynthesizerTest {
             int gy = y / scale;
             for (int x = 0; x < size; x++) {
                 int gx = x / scale;
-                // Diagonal steel blade from (6,9) to (14,1) with thickness 3
                 int diag = gx + gy;
                 if (gx >= 5 && gy <= 10 && diag >= 14 && diag <= 16) {
                     argb[y * size + x] = 0xFFD0DCE8; // Steel blade
@@ -52,15 +53,13 @@ class ProceduralWearSynthesizerTest {
             int baseOpaque = countOpaque(base);
             assertEquals(res / 16, mask.scaleFactor());
 
-            // Worn (<50%) should scratch without deleting pixels
             WearParams wornParams = WearParams.quantized(
-                    DurabilityStage.WORN, 0.30f, 0f, 0f, 0f, 0f, true, 0);
+                    DurabilityStage.WORN, 0.30f, 0f, 0f, 0f, 0f, 0f, 0f, true, 0, 0, 0);
             int[] worn = ProceduralWearSynthesizer.synthesizeItem(base, mask, 42, wornParams);
             assertEquals(baseOpaque, countOpaque(worn), "WORN stage must not remove alpha pixels");
 
-            // Critical (<15%) should chip some outer blade edge pixels while keeping >75% of the item intact
             WearParams criticalParams = WearParams.quantized(
-                    DurabilityStage.CRITICAL, 0.04f, 0f, 0f, 0f, 0f, true, 0);
+                    DurabilityStage.CRITICAL, 0.04f, 0f, 0f, 0f, 0f, 0f, 0f, true, 0, 0, 0);
             int[] critical = ProceduralWearSynthesizer.synthesizeItem(base, mask, 42, criticalParams);
             int criticalOpaque = countOpaque(critical);
             assertTrue(criticalOpaque < baseOpaque, "CRITICAL stage should chip at least one edge pixel at " + res + "x");
@@ -69,8 +68,75 @@ class ProceduralWearSynthesizerTest {
     }
 
     @Test
-    void armorOverlayTargetsBootsForMudShouldersForFrostAndEmitsGlowingEmbers() {
-        WearParams mudOnly = WearParams.quantized(DurabilityStage.CLEAN, 1.0f, 0f, 1.0f, 0f, 0f, false, 0);
+    void bootSnowCoversOnlyBootsWhileBlizzardFrostCoversShouldersAndHelmet() {
+        WearParams bootSnowOnly = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 1.0f, 0f, 0f, 0f, 0f, false, 0, 0, 0);
+        int[] bootOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, bootSnowOnly, 123);
+
+        int snowOnBoots = 0;
+        int snowOnHelmetOrShoulders = 0;
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                int a = (bootOverlay[y * 64 + x] >>> 24) & 0xFF;
+                if (a > 10) {
+                    if (x < 16 && y >= 16) snowOnBoots++;
+                    if ((x < 32 && y < 16) || (x >= 40 && x < 56 && y >= 16)) snowOnHelmetOrShoulders++;
+                }
+            }
+        }
+        assertTrue(snowOnBoots > 35, "Expected visible snow on boots UV");
+        assertEquals(0, snowOnHelmetOrShoulders, "Ground boot snow must NEVER appear on helmet or shoulders");
+
+        WearParams frostOnly = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 1.0f, 0f, 0f, 0f, 0f, 0f, false, 0, 0, 0);
+        int[] frostOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, frostOnly, 123);
+        int frostOnShouldersAndHelmet = 0;
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                int a = (frostOverlay[y * 64 + x] >>> 24) & 0xFF;
+                if (a > 10 && ((x < 32 && y < 16) || (x >= 40 && x < 56 && y >= 16))) {
+                    frostOnShouldersAndHelmet++;
+                }
+            }
+        }
+        assertTrue(frostOnShouldersAndHelmet > 80, "Expected strong frost on helmet crown and chestplate shoulders");
+    }
+
+    @Test
+    void rainWetnessCreatesAnimatedSlidingStreaksAndSunlitGlintShinesOnPristineGear() {
+        WearParams rainFrameA = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0.9f, 0f, 0f, 0f, false, 0, 0, 0);
+        WearParams rainFrameB = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0.9f, 0f, 0f, 0f, false, 0, 3, 0);
+
+        int[] overlayA = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, rainFrameA, 77);
+        int[] overlayB = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, rainFrameB, 77);
+        assertTrue(countOpaque(overlayA) > 500, "Rain wetness should visibly coat armor surfaces");
+        assertFalse(Arrays.equals(overlayA, overlayB), "Rain droplets/streaks should animate downward across phases");
+
+        // Pristine armor sunlit glint produces luminous fullbright pixels during active sweep
+        WearParams sunlitSweep = WearParams.quantized(
+                DurabilityStage.PRISTINE, 1.0f, 0f, 0f, 0f, 0f, 0f, 1.0f, false, 0, 0, 3);
+        assertTrue(sunlitSweep.needsEmissiveArmorPass());
+        int[] glintEmissive = ProceduralWearSynthesizer.synthesizeArmorEmissive(sunlitSweep, 77);
+        assertTrue(countOpaque(glintEmissive) > 80, "Expected visible animated sunlit specular band on pristine armor");
+
+        // Resting phase produces identity params (zero extra work between flashes)
+        WearParams sunlitRest = WearParams.quantized(
+                DurabilityStage.PRISTINE, 1.0f, 0f, 0f, 0f, 0f, 0f, 1.0f, false, 0, 0, 0);
+        assertTrue(sunlitRest.isIdentity(), "Resting glint phase should reuse clean base texture");
+
+        // Pristine sword visibly brightens during active sweep
+        int[] sword = buildSyntheticSword(16);
+        SpriteMask mask = SpriteMask.analyze(sword, 16, 16);
+        int[] glintedSword = ProceduralWearSynthesizer.synthesizeItem(sword, mask, 42, sunlitSweep);
+        assertFalse(Arrays.equals(sword, glintedSword), "Sunlit glint sweep must visibly brighten pristine blade");
+    }
+
+    @Test
+    void armorOverlayTargetsBootsForMudAndEmitsGlowingNetherEmbers() {
+        WearParams mudOnly = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 1.0f, 0f, 0f, false, 0, 0, 0);
         int[] mudOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, mudOnly, 123);
 
         int mudOnBoots = 0;
@@ -87,21 +153,9 @@ class ProceduralWearSynthesizerTest {
         assertTrue(mudOnBoots > 30, "Expected visible mud splatter on boots UV");
         assertEquals(0, mudOnHelmet, "Swamp mud should not appear on helmet UV");
 
-        WearParams frostOnly = WearParams.quantized(DurabilityStage.CLEAN, 1.0f, 1.0f, 0f, 0f, 0f, false, 0);
-        int[] frostOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(false, frostOnly, 123);
-        int frostOnShouldersAndHelmet = 0;
-        for (int y = 0; y < 32; y++) {
-            for (int x = 0; x < 64; x++) {
-                int a = (frostOverlay[y * 64 + x] >>> 24) & 0xFF;
-                if (a > 10 && ((x < 32 && y < 16) || (x >= 40 && x < 56 && y >= 16))) {
-                    frostOnShouldersAndHelmet++;
-                }
-            }
-        }
-        assertTrue(frostOnShouldersAndHelmet > 80, "Expected strong frost on helmet crown and chestplate shoulders");
-
-        WearParams ashOnly = WearParams.quantized(DurabilityStage.CLEAN, 1.0f, 0f, 0f, 1.0f, 0f, false, 1);
-        int[] embers = ProceduralWearSynthesizer.synthesizeArmorEmberEmissive(ashOnly, 123);
+        WearParams ashOnly = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 0f, 1.0f, 0f, false, 1, 0, 0);
+        int[] embers = ProceduralWearSynthesizer.synthesizeArmorEmissive(ashOnly, 123);
         assertTrue(countOpaque(embers) > 15, "Expected glowing emissive ember pixels for Nether ash state");
     }
 
@@ -111,7 +165,7 @@ class ProceduralWearSynthesizerTest {
         LruCache<Integer, String> cache = new LruCache<>(2, evicted::add);
         cache.put(1, "A");
         cache.put(2, "B");
-        cache.get(1); // touch 1 so 2 becomes least recently used
+        cache.get(1);
         cache.put(3, "C");
 
         assertEquals(2, cache.size());
