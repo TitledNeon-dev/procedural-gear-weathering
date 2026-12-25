@@ -3,18 +3,23 @@ package dev.titledneon.gearweathering.effects;
 import dev.titledneon.gearweathering.GearWeatheringClient;
 import dev.titledneon.gearweathering.state.DebugWeatheringOverrides;
 import dev.titledneon.gearweathering.state.GearWeatheringState;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
 /**
  * Pure client-side particle feedback for environmental weathering and physical wear:
- * melting frost/snow steam, rain droplets dripping off wet armor, mud wash droplets,
- * 30s smoldering Nether embers, critical durability mining sparks, and anvil repair forge bursts.
+ * melting frost/snow steam, real water droplets dripping off sleeves, shoulders, and held swords/tools,
+ * mud wash droplets, 30s smoldering Nether embers, critical durability mining sparks,
+ * and anvil repair forge bursts.
  */
 public final class WeatheringParticleEffects {
     private WeatheringParticleEffects() {
@@ -48,19 +53,11 @@ public final class WeatheringParticleEffects {
             }
         }
 
-        // 2. Rain & river water droplets dripping steadily off wet armor and shoulders
+        // 2. Real water droplets dripping off BOTH sleeves/cuffs AND off the held sword/tool!
         float wetness = isLocalPlayer ? DebugWeatheringOverrides.effectiveWetness(state) : state.wetnessLevel();
-        if (GearWeatheringClient.config().enableRainWetness && wetness > 0.22f && !player.isInWater()) {
-            if (random.nextFloat() < (0.28f + wetness * 0.55f)) {
-                double ox = (random.nextDouble() - 0.5) * 0.78;
-                double oy = 0.55 + random.nextDouble() * 1.15;
-                double oz = (random.nextDouble() - 0.5) * 0.78;
-                level.addParticle(
-                        ParticleTypes.FALLING_WATER,
-                        x + ox, y + oy, z + oz,
-                        0.0, -0.02, 0.0
-                );
-            }
+        if (GearWeatheringClient.config().enableRainWetness && wetness > 0.18f && !player.isInWater()) {
+            spawnSleeveAndArmorDrips(level, player, wetness, random);
+            spawnHeldWeaponDrips(level, player, wetness, isLocalPlayer, random);
         }
 
         // 3. Mud washing off in river or rain
@@ -105,6 +102,128 @@ public final class WeatheringParticleEffects {
                 );
             }
         }
+    }
+
+    /**
+     * Spawns water droplets dripping directly off the player's left & right sleeve cuffs,
+     * pauldrons, and lower chestplate hem using the player's body rotation.
+     */
+    private static void spawnSleeveAndArmorDrips(ClientLevel level, Player player, float wetness, RandomSource random) {
+        float bodyRad = player.yBodyRot * Mth.DEG_TO_RAD;
+        // Perpendicular right vector in horizontal XZ plane from player's body yaw
+        double rightX = -Math.cos(bodyRad);
+        double rightZ = -Math.sin(bodyRad);
+        double forwardX = -Math.sin(bodyRad);
+        double forwardZ = Math.cos(bodyRad);
+
+        // Drip from left and right sleeve cuffs (y ~ 0.82..1.08 above feet)
+        for (int side : new int[]{-1, 1}) {
+            if (random.nextFloat() < (0.28f + wetness * 0.48f)) {
+                double lateral = side * (0.36 + random.nextDouble() * 0.12);
+                double forward = (random.nextDouble() - 0.35) * 0.16;
+                double dropY = player.getY() + (player.isCrouching() ? 0.68 : 0.82) + random.nextDouble() * 0.32;
+
+                level.addParticle(
+                        ParticleTypes.FALLING_WATER,
+                        player.getX() + rightX * lateral + forwardX * forward,
+                        dropY,
+                        player.getZ() + rightZ * lateral + forwardZ * forward,
+                        0.0, -0.02, 0.0
+                );
+            }
+        }
+
+        // Occasional drip off helmet brow / chestplate hem
+        if (random.nextFloat() < (0.16f + wetness * 0.30f)) {
+            double ox = (random.nextDouble() - 0.5) * 0.52;
+            double oz = (random.nextDouble() - 0.5) * 0.52;
+            double oy = player.getY() + (random.nextBoolean() ? 1.42 : 0.72);
+            level.addParticle(
+                    ParticleTypes.FALLING_WATER,
+                    player.getX() + ox, oy, player.getZ() + oz,
+                    0.0, -0.02, 0.0
+            );
+        }
+    }
+
+    /**
+     * Spawns water droplets dripping directly off a wet held sword, pickaxe, axe, or tool
+     * in BOTH first-person (right along the visible blade!) and third-person view.
+     */
+    private static void spawnHeldWeaponDrips(
+            ClientLevel level,
+            Player player,
+            float wetness,
+            boolean isLocalPlayer,
+            RandomSource random
+    ) {
+        ItemStack mainHand = player.getMainHandItem();
+        ItemStack offHand = player.getOffhandItem();
+        boolean mainWet = !mainHand.isEmpty() && mainHand.isDamageableItem();
+        boolean offWet = !offHand.isEmpty() && offHand.isDamageableItem();
+        if (!mainWet && !offWet) {
+            return;
+        }
+
+        boolean firstPerson = isLocalPlayer && Minecraft.getInstance().options.getCameraType().isFirstPerson();
+        int mainSide = player.getMainArm() == HumanoidArm.RIGHT ? 1 : -1;
+
+        if (mainWet && random.nextFloat() < (0.38f + wetness * 0.52f)) {
+            spawnSingleBladeDrip(level, player, mainSide, firstPerson, random);
+        }
+        if (offWet && random.nextFloat() < (0.30f + wetness * 0.42f)) {
+            spawnSingleBladeDrip(level, player, -mainSide, firstPerson, random);
+        }
+    }
+
+    private static void spawnSingleBladeDrip(
+            ClientLevel level,
+            Player player,
+            int handSide,
+            boolean firstPerson,
+            RandomSource random
+    ) {
+        Vec3 pos;
+        if (firstPerson) {
+            // Place droplet right along the lower edge of the held first-person blade!
+            Vec3 eye = player.getEyePosition();
+            Vec3 look = player.getLookAngle().normalize();
+            Vec3 worldUp = new Vec3(0.0, 1.0, 0.0);
+            Vec3 right = look.cross(worldUp);
+            if (right.lengthSqr() < 1e-4) {
+                right = new Vec3(1.0, 0.0, 0.0);
+            } else {
+                right = right.normalize();
+            }
+            Vec3 camUp = right.cross(look).normalize();
+
+            double alongBlade = 0.52 + random.nextDouble() * 0.34; // forward along the blade
+            double sideOffset = handSide * (0.28 + random.nextDouble() * 0.12);
+            double vertOffset = -0.22 - random.nextDouble() * 0.14;
+
+            pos = eye.add(look.scale(alongBlade))
+                    .add(right.scale(sideOffset))
+                    .add(camUp.scale(vertOffset));
+        } else {
+            // Third-person held hand & blade tip projection from player's body orientation
+            float bodyRad = player.yBodyRot * Mth.DEG_TO_RAD;
+            double rightX = -Math.cos(bodyRad);
+            double rightZ = -Math.sin(bodyRad);
+            double forwardX = -Math.sin(bodyRad);
+            double forwardZ = Math.cos(bodyRad);
+
+            double alongBlade = 0.35 + random.nextDouble() * 0.45;
+            double lateral = handSide * (0.38 + random.nextDouble() * 0.08);
+            double dropY = player.getY() + (player.isCrouching() ? 0.72 : 0.92) + random.nextDouble() * 0.25;
+
+            pos = new Vec3(
+                    player.getX() + rightX * lateral + forwardX * alongBlade,
+                    dropY,
+                    player.getZ() + rightZ * lateral + forwardZ * alongBlade
+            );
+        }
+
+        level.addParticle(ParticleTypes.FALLING_WATER, pos.x, pos.y, pos.z, 0.0, -0.025, 0.0);
     }
 
     /**
