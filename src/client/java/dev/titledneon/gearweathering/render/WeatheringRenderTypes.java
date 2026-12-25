@@ -19,14 +19,11 @@ import net.minecraft.util.Util;
 import org.joml.Matrix4f;
 
 /**
- * Hardware-accelerated 60-240 FPS GPU shimmer & flowing wetness RenderTypes.
+ * Hardware-accelerated 60-240 FPS GPU shimmer & glossy wet-film RenderTypes.
  *
  * <p>Uses {@link RenderPipelines#GLINT} ({@code EQUAL_DEPTH_TEST} + {@code BlendFunction.GLINT})
- * with bilinear-filtered 256x256 seamless HD sheen textures and live sub-frame {@link TextureTransform}
- * UV matrices driven by {@link Util#getMillis()}.
- *
- * <p>Because of {@code EQUAL_DEPTH_TEST}, not a single pixel can ever draw outside opaque armor or item
- * geometry — eliminating floating ghost squares permanently while delivering silky smooth shimmer.
+ * with bilinear-filtered ({@link FilterMode#LINEAR}) 256x256 seamless HD sheen textures
+ * and smooth sub-frame {@link TextureTransform} matrices driven by {@link Util#getMillis()}.
  */
 public final class WeatheringRenderTypes {
     private static final int SHEEN_TEX_SIZE = 256;
@@ -43,13 +40,13 @@ public final class WeatheringRenderTypes {
     private static final RenderType[] ITEM_RAIN_SHEEN = new RenderType[TIER_COUNT];
 
     private static final TextureTransform ARMOR_SUN_TRANSFORM = new TextureTransform(
-            "gw_armor_sun_glint", () -> createSunGlintMatrix(0.65f, 4400L));
+            "gw_armor_sun_glint", () -> createSunGlintMatrix(0.62f, 4800L));
     private static final TextureTransform ITEM_SUN_TRANSFORM = new TextureTransform(
-            "gw_item_sun_glint", () -> createSunGlintMatrix(0.55f, 4400L));
+            "gw_item_sun_glint", () -> createSunGlintMatrix(0.58f, 4800L));
     private static final TextureTransform ARMOR_RAIN_TRANSFORM = new TextureTransform(
-            "gw_armor_rain_sheen", () -> createRainSheenMatrix(1.6f, 2200L));
+            "gw_armor_rain_sheen", () -> createArmorRainMatrix(1.15f, 3400L));
     private static final TextureTransform ITEM_RAIN_TRANSFORM = new TextureTransform(
-            "gw_item_rain_sheen", () -> createRainSheenMatrix(1.2f, 2200L));
+            "gw_item_rain_sheen", () -> createItemRainMatrix(1.05f, 3200L));
 
     private WeatheringRenderTypes() {
     }
@@ -60,8 +57,8 @@ public final class WeatheringRenderTypes {
         }
         initialized = true;
 
-        float[] sunIntensities = {0.42f, 0.70f, 1.00f};
-        float[] rainIntensities = {0.42f, 0.72f, 1.00f};
+        float[] sunIntensities = {0.45f, 0.72f, 1.00f};
+        float[] rainIntensities = {0.38f, 0.68f, 1.00f};
 
         for (int tier = 0; tier < TIER_COUNT; tier++) {
             SUN_GLINT_TEX[tier] = registerSheenTexture(
@@ -163,26 +160,41 @@ public final class WeatheringRenderTypes {
 
     private static Matrix4f createSunGlintMatrix(float uvScale, long cycleMillis) {
         float progress = (Util.getMillis() % cycleMillis) / (float) cycleMillis;
-        // Smooth diagonal sweep across the ribbon texture; dark gap in texture provides a calm natural pause
         return new Matrix4f()
-                .translation(-progress, progress * 0.35f, 0.0f)
-                .rotateZ((float) Math.toRadians(28.0))
+                .translation(-progress, progress * 0.25f, 0.0f)
+                .rotateZ((float) Math.toRadians(32.0))
                 .scale(uvScale);
     }
 
-    private static Matrix4f createRainSheenMatrix(float uvScale, long cycleMillis) {
+    /**
+     * Smooth downward glistening water-film flow along armor plates (v=0 top -> v=1 bottom).
+     */
+    private static Matrix4f createArmorRainMatrix(float uvScale, long cycleMillis) {
         float progress = (Util.getMillis() % cycleMillis) / (float) cycleMillis;
-        float gentleSway = (float) Math.sin(progress * Math.PI * 2.0) * 0.015f;
-        // Negative V offset moves wet streaks smoothly downward along armor & blades at full FPS
+        float gentleSway = (float) Math.sin(progress * Math.PI * 2.0) * 0.02f;
         return new Matrix4f()
                 .translation(gentleSway, -progress, 0.0f)
                 .scale(uvScale);
     }
 
     /**
-     * Generates a silky-smooth 256x256 seamless metallic sunlight sheen texture:
-     * a warm pearl-gold primary specular ribbon + thin crisp companion highlight,
-     * separated by clean black rest space so the gleam glides gracefully instead of strobing.
+     * Smooth downward glistening water-film flow along diagonal held blades/tools:
+     * in Minecraft's 16x16 item sprites the tip sits at (u=1, v=0) and the hilt at (u=0, v=1),
+     * so rotating by -45° aligns the water sheen axis straight down the blade from tip to guard!
+     */
+    private static Matrix4f createItemRainMatrix(float uvScale, long cycleMillis) {
+        float progress = (Util.getMillis() % cycleMillis) / (float) cycleMillis;
+        // Translate along -Y AFTER rotating by -45° so texCoord flows along (-u, +v): strictly tip -> hilt (downward)!
+        return new Matrix4f()
+                .translation(0.0f, -progress, 0.0f)
+                .rotateZ((float) Math.toRadians(-45.0))
+                .scale(uvScale);
+    }
+
+    /**
+     * Generates a silky 256x256 pure pearl-white & warm gold metallic sunlight shimmer texture:
+     * bright crisp narrow sunlight core, warm golden aura, and subtle star-glint facets,
+     * separated by clean dark space for a classy periodic flash on 100% pristine gear.
      */
     public static int[] generateSunGlintTexture(int size, float intensity) {
         int[] argb = new int[size * size];
@@ -193,27 +205,35 @@ public final class WeatheringRenderTypes {
             for (int x = 0; x < size; x++) {
                 float u = x / (float) size;
 
-                // Seamless periodic distance along u (ribbon sits around u = 0.20, leaving 75% calm rest space)
-                float dMain = wrappedDist(u, 0.20f);
-                float dTwin = wrappedDist(u, 0.31f);
+                // Narrow luminous main sunbeam + delicate twin shimmer filament (~24% active, 76% calm pause)
+                float dMain = wrappedDist(u, 0.18f);
+                float dTwin = wrappedDist(u, 0.27f);
 
-                // Subtle organic silky modulation along length v so it feels like real anisotropic metal reflection
-                float silkWave = 0.86f + 0.14f * (float) Math.sin(v * Math.PI * 4.0 + u * Math.PI * 2.0);
+                // Smooth organic anisotropic silk modulation along v
+                float silk = 0.84f + 0.16f * (float) Math.sin(v * Math.PI * 4.0 + u * Math.PI * 2.0);
+                // Crisp subtle specular star-sparkle hotspots along the center of the beam
+                float sparkleWave = 0.5f + 0.5f * (float) Math.sin(v * Math.PI * 10.0);
+                float core = (float) Math.exp(-(dMain * dMain) / (2.0 * 0.015 * 0.015));
+                float halo = (float) Math.exp(-(dMain * dMain) / (2.0 * 0.044 * 0.044)) * 0.52f;
+                float twin = (float) Math.exp(-(dTwin * dTwin) / (2.0 * 0.011 * 0.011)) * 0.36f;
 
-                // Smooth Gaussian falloff for silky smooth anti-aliased shine
-                float mainRibbon = (float) Math.exp(-(dMain * dMain) / (2.0 * 0.032 * 0.032));
-                float twinRibbon = (float) Math.exp(-(dTwin * dTwin) / (2.0 * 0.014 * 0.014)) * 0.45f;
+                float coreBoost = core * (0.85f + 0.30f * sparkleWave * sparkleWave);
+                float lum = ProceduralNoise.clamp01((coreBoost + halo + twin) * silk) * intensity;
 
-                float lum = ProceduralNoise.clamp01((mainRibbon + twinRibbon) * silkWave) * intensity;
                 if (lum < 0.015f) {
                     argb[row + x] = 0x00000000;
                     continue;
                 }
 
-                // Classy warm sunlight specular tone (subtle champagne-white — never blinding!)
-                int r = Math.min(255, Math.round(lum * 165.0f));
-                int g = Math.min(255, Math.round(lum * 156.0f));
-                int b = Math.min(255, Math.round(lum * 134.0f));
+                // Pure pearl-white hot core blending into warm sunlit champagne-gold halo (never muddy beige!)
+                float whiteMix = ProceduralNoise.clamp01(core * 1.15f);
+                float rF = ProceduralNoise.lerp(240.0f, 255.0f, whiteMix) * lum * 0.78f;
+                float gF = ProceduralNoise.lerp(212.0f, 252.0f, whiteMix) * lum * 0.78f;
+                float bF = ProceduralNoise.lerp(152.0f, 245.0f, whiteMix) * lum * 0.78f;
+
+                int r = Math.min(255, Math.round(rF));
+                int g = Math.min(255, Math.round(gF));
+                int b = Math.min(255, Math.round(bF));
                 int a = Math.min(255, Math.max(28, Math.round(lum * 255.0f)));
                 argb[row + x] = (a << 24) | (r << 16) | (g << 8) | b;
             }
@@ -222,26 +242,27 @@ public final class WeatheringRenderTypes {
     }
 
     /**
-     * Generates a 256x256 seamless flowing rainwater sheen texture:
-     * fine glistening vertical rain rivulets + subtle soft wet specular reflection ripples.
+     * Generates a silky 256x256 organic wet-metal glossy rain sheen texture:
+     * soft rolling liquid sky-reflection caustics + delicate organic wet sheen waves
+     * (NO stiff sci-fi laser lines — looks like real rainwater glistening over polished metal!).
      */
     public static int[] generateRainSheenTexture(int size, float intensity) {
         int[] argb = new int[size * size];
 
-        // 28 fine vertical rainwater rivulets wrapped seamlessly across [0..1]
-        final int streakCount = 28;
-        float[] streakU = new float[streakCount];
-        float[] streakV = new float[streakCount];
-        float[] streakLen = new float[streakCount];
-        float[] streakWidth = new float[streakCount];
-        float[] streakBright = new float[streakCount];
+        // 14 subtle, organic soft-edged specular water-rivulet glints (broad and natural, never sharp neon lines)
+        final int waveCount = 14;
+        float[] wu = new float[waveCount];
+        float[] wv = new float[waveCount];
+        float[] wLen = new float[waveCount];
+        float[] wWid = new float[waveCount];
+        float[] wAmp = new float[waveCount];
 
-        for (int i = 0; i < streakCount; i++) {
-            streakU[i] = ProceduralNoise.hashFloat(i, 1, 0x51A7BEEF);
-            streakV[i] = ProceduralNoise.hashFloat(i, 2, 0x51A7BEEF);
-            streakLen[i] = 0.09f + ProceduralNoise.hashFloat(i, 3, 0x51A7BEEF) * 0.14f;
-            streakWidth[i] = 0.0055f + ProceduralNoise.hashFloat(i, 4, 0x51A7BEEF) * 0.0045f;
-            streakBright[i] = 0.55f + ProceduralNoise.hashFloat(i, 5, 0x51A7BEEF) * 0.45f;
+        for (int i = 0; i < waveCount; i++) {
+            wu[i] = ProceduralNoise.hashFloat(i, 11, 0x71A3C5D7);
+            wv[i] = ProceduralNoise.hashFloat(i, 22, 0x71A3C5D7);
+            wLen[i] = 0.14f + ProceduralNoise.hashFloat(i, 33, 0x71A3C5D7) * 0.16f;
+            wWid[i] = 0.022f + ProceduralNoise.hashFloat(i, 44, 0x71A3C5D7) * 0.018f;
+            wAmp[i] = 0.45f + ProceduralNoise.hashFloat(i, 55, 0x71A3C5D7) * 0.45f;
         }
 
         for (int y = 0; y < size; y++) {
@@ -250,46 +271,50 @@ public final class WeatheringRenderTypes {
             for (int x = 0; x < size; x++) {
                 float u = x / (float) size;
 
-                // Soft wet specular ripple sheen underneath the falling droplets
-                float ripple = 0.5f + 0.5f * (float) Math.sin((u * 3.0 + v * 2.0) * Math.PI * 2.0);
-                float wetGlow = ripple * ripple * 0.18f;
+                // Seamless liquid caustic sheen (crisp glossy reflection crests of overcast sky on wet armor)
+                double a1 = (u * 2.0 + v * 1.0) * Math.PI * 2.0;
+                double a2 = (u * 3.0 - v * 2.0) * Math.PI * 2.0;
+                double a3 = (u * 1.0 + v * 3.0) * Math.PI * 2.0;
+                float caustic = (float) (0.5 + 0.25 * Math.sin(a1) + 0.15 * Math.sin(a2 + 1.1) + 0.10 * Math.cos(a3));
+                float liquidGloss = (float) Math.pow(ProceduralNoise.clamp01(caustic), 4.2) * 0.56f;
 
-                float dropGlow = 0.0f;
-                for (int i = 0; i < streakCount; i++) {
-                    float du = wrappedDist(u, streakU[i]);
-                    if (du > streakWidth[i] * 3.2f) {
+                // Soft organic meandering water glints sliding gently downward
+                float waterSheen = 0.0f;
+                for (int i = 0; i < waveCount; i++) {
+                    // Subtle sine meander so rivulets curve organically instead of rigid straight vertical stripes!
+                    float meander = (float) Math.sin((v - wv[i]) * Math.PI * 6.0 + i) * 0.010f;
+                    float du = wrappedDist(u, wrap01(wu[i] + meander));
+                    if (du > wWid[i] * 2.8f) {
                         continue;
                     }
-                    // Signed wrapped vertical distance behind the falling droplet head (tail trails upward)
-                    float dv = v - streakV[i];
+                    float dv = v - wv[i];
                     if (dv > 0.5f) dv -= 1.0f;
                     if (dv < -0.5f) dv += 1.0f;
 
-                    // Droplet head at dv = 0, graceful tapered trail above (dv in [-streakLen..0])
-                    if (dv <= 0.018f && dv >= -streakLen[i]) {
-                        float widthFalloff = (float) Math.exp(-(du * du) / (2.0 * streakWidth[i] * streakWidth[i]));
-                        float lenProfile;
+                    if (dv <= 0.030f && dv >= -wLen[i]) {
+                        float wf = (float) Math.exp(-(du * du) / (2.0 * wWid[i] * wWid[i]));
+                        float lf;
                         if (dv > 0.0f) {
-                            float t = dv / 0.018f;
-                            lenProfile = 1.0f - t * t;
+                            float t = dv / 0.030f;
+                            lf = 1.0f - t * t;
                         } else {
-                            float t = 1.0f + dv / streakLen[i];
-                            lenProfile = t * t * 0.90f;
+                            float t = 1.0f + dv / wLen[i];
+                            lf = t * t * 0.82f;
                         }
-                        dropGlow = Math.max(dropGlow, widthFalloff * lenProfile * streakBright[i]);
+                        waterSheen = Math.max(waterSheen, wf * lf * wAmp[i]);
                     }
                 }
 
-                float lum = ProceduralNoise.clamp01(wetGlow + dropGlow) * intensity;
-                if (lum < 0.018f) {
+                float lum = ProceduralNoise.clamp01(liquidGloss + waterSheen * 0.78f) * intensity;
+                if (lum < 0.045f) {
                     argb[row + x] = 0x00000000;
                     continue;
                 }
 
-                // Crisp bright glistening sky-water specular tint (reads cleanly even on bright diamond armor!)
-                int r = Math.min(255, Math.round(lum * 155.0f));
-                int g = Math.min(255, Math.round(lum * 212.0f));
-                int b = Math.min(255, Math.round(lum * 255.0f));
+                // Soft silvery-aqua wet glass specular reflection (classy & natural on diamond, iron, gold, netherite)
+                int r = Math.min(255, Math.round(lum * 165.0f));
+                int g = Math.min(255, Math.round(lum * 208.0f));
+                int b = Math.min(255, Math.round(lum * 238.0f));
                 int a = Math.min(255, Math.max(32, Math.round(lum * 255.0f)));
                 argb[row + x] = (a << 24) | (r << 16) | (g << 8) | b;
             }
@@ -300,6 +325,11 @@ public final class WeatheringRenderTypes {
     private static float wrappedDist(float a, float b) {
         float d = Math.abs(a - b);
         return d > 0.5f ? 1.0f - d : d;
+    }
+
+    private static float wrap01(float x) {
+        float r = x % 1.0f;
+        return r < 0.0f ? r + 1.0f : r;
     }
 
     private static Identifier registerSheenTexture(String path, int[] argb) {
