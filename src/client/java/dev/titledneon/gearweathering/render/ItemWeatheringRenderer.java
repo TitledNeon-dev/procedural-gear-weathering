@@ -4,6 +4,7 @@ import dev.titledneon.gearweathering.GearWeatheringClient;
 import dev.titledneon.gearweathering.config.GearWeatheringConfig;
 import dev.titledneon.gearweathering.mixin.ItemStackRenderStateAccessor;
 import dev.titledneon.gearweathering.mixin.LayerRenderStateAccessor;
+import dev.titledneon.gearweathering.procedural.ProceduralNoise;
 import dev.titledneon.gearweathering.procedural.WearParams;
 import dev.titledneon.gearweathering.state.DebugWeatheringOverrides;
 import dev.titledneon.gearweathering.state.DurabilityStage;
@@ -18,6 +19,7 @@ import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.ItemOwner;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -31,8 +33,9 @@ import java.util.Map;
 
 /**
  * Applies crisp pixel-art wear (scratches, cracks, 3D silhouette edge chipping),
- * environmental weathering (frost, mud, Nether ash/embers), AND hardware-accelerated
- * 144 FPS GPU shimmer passes (pristine sunlit gleam &amp; flowing rain sheen) to gear items.
+ * environmental weathering (frost, mud, desert/badlands sand, Nether soot + fullbright embers),
+ * AND hardware-accelerated 144 FPS GPU shimmer passes (pristine sunlit gleam, flowing gravity rain beads,
+ * and thunderstorm electric static arcs) to held and world gear items.
  */
 public final class ItemWeatheringRenderer {
     private ItemWeatheringRenderer() {
@@ -63,66 +66,82 @@ public final class ItemWeatheringRenderer {
                 : DurabilityStage.CLEAN;
         float remainingRatio = maxDamage > 0 ? Math.max(0.0f, (float) (maxDamage - damage) / (float) maxDamage) : 1.0f;
 
+        float intensity = config.effectIntensity;
         float frost = 0.0f;
         float wetness = 0.0f;
         float mud = 0.0f;
+        float sand = 0.0f;
+        boolean redSand = false;
         float ash = 0.0f;
+        float storm = 0.0f;
         float sunlight = 0.0f;
 
         if (envState != null) {
             frost = config.enableFrost
-                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveFrost(envState) : envState.frostLevel())
+                    ? scaleIntensity(isLocalPlayer ? DebugWeatheringOverrides.effectiveFrost(envState) : envState.frostLevel(), intensity)
                     : 0.0f;
             wetness = config.enableRainWetness
-                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveWetness(envState) : envState.wetnessLevel())
+                    ? scaleIntensity(isLocalPlayer ? DebugWeatheringOverrides.effectiveWetness(envState) : envState.wetnessLevel(), intensity)
                     : 0.0f;
             mud = config.enableMud
-                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveMud(envState) : envState.mudLevel())
+                    ? scaleIntensity(isLocalPlayer ? DebugWeatheringOverrides.effectiveMud(envState) : envState.mudLevel(), intensity)
                     : 0.0f;
+            sand = config.enableSand
+                    ? scaleIntensity(isLocalPlayer ? DebugWeatheringOverrides.effectiveSand(envState) : envState.sandLevel(), intensity)
+                    : 0.0f;
+            redSand = isLocalPlayer ? DebugWeatheringOverrides.effectiveRedSand(envState) : envState.redSandTone();
             ash = config.enableNetherAsh
-                    ? (isLocalPlayer ? DebugWeatheringOverrides.effectiveAsh(envState) : envState.ashEmberLevel())
+                    ? scaleIntensity(isLocalPlayer ? DebugWeatheringOverrides.effectiveAsh(envState) : envState.ashEmberLevel(), intensity)
                     : 0.0f;
-            if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
+            storm = config.enableThunderStatic
+                    ? scaleIntensity(isLocalPlayer ? DebugWeatheringOverrides.effectiveStorm(envState) : envState.stormChargeLevel(), intensity)
+                    : 0.0f;
+            if (config.enablePristineGlint && (stage == DurabilityStage.PRISTINE || envState.repairFlashStrength() > 0.05f)) {
                 sunlight = isLocalPlayer ? DebugWeatheringOverrides.effectiveSunlight(envState) : envState.sunlightExposure();
             }
         } else if (isLocalPlayer && DebugWeatheringOverrides.hasAnyOverride()) {
             GearWeatheringState empty = new GearWeatheringState();
-            frost = config.enableFrost ? DebugWeatheringOverrides.effectiveFrost(empty) : 0.0f;
-            wetness = config.enableRainWetness ? DebugWeatheringOverrides.effectiveWetness(empty) : 0.0f;
-            mud = config.enableMud ? DebugWeatheringOverrides.effectiveMud(empty) : 0.0f;
-            ash = config.enableNetherAsh ? DebugWeatheringOverrides.effectiveAsh(empty) : 0.0f;
+            frost = config.enableFrost ? scaleIntensity(DebugWeatheringOverrides.effectiveFrost(empty), intensity) : 0.0f;
+            wetness = config.enableRainWetness ? scaleIntensity(DebugWeatheringOverrides.effectiveWetness(empty), intensity) : 0.0f;
+            mud = config.enableMud ? scaleIntensity(DebugWeatheringOverrides.effectiveMud(empty), intensity) : 0.0f;
+            sand = config.enableSand ? scaleIntensity(DebugWeatheringOverrides.effectiveSand(empty), intensity) : 0.0f;
+            redSand = DebugWeatheringOverrides.effectiveRedSand(empty);
+            ash = config.enableNetherAsh ? scaleIntensity(DebugWeatheringOverrides.effectiveAsh(empty), intensity) : 0.0f;
+            storm = config.enableThunderStatic ? scaleIntensity(DebugWeatheringOverrides.effectiveStorm(empty), intensity) : 0.0f;
             if (config.enablePristineGlint && stage == DurabilityStage.PRISTINE) {
                 sunlight = DebugWeatheringOverrides.effectiveSunlight(empty);
             }
         }
 
-        // Smooth GPU shimmer passes apply to 3D held/world items (skip GUI atlas to avoid static GUI freezing)
-        boolean allowGpuShimmer = displayContext != ItemDisplayContext.GUI;
-        boolean applySunGlint = allowGpuShimmer && sunlight > 0.15f;
-        boolean applyRainSheen = allowGpuShimmer && wetness > 0.12f;
+        // Smooth GPU shimmer passes & 3D emissive glow apply to held/world items (skip GUI atlas)
+        boolean allow3dOverlays = displayContext != ItemDisplayContext.GUI;
+        boolean applySunGlint = allow3dOverlays && sunlight > 0.15f;
+        boolean applyRainSheen = allow3dOverlays && wetness > 0.12f;
+        boolean applyStormStatic = allow3dOverlays && storm > 0.22f;
 
-        float itemMud = mud * 0.65f;
         WearParams params = WearParams.quantized(
                 stage,
                 remainingRatio,
                 frost,
                 0.0f,
                 wetness,
-                itemMud,
+                mud * 0.65f,
+                sand * 0.55f,
+                redSand,
                 ash,
                 config.enablePhysicalWear,
                 WeatheringTracker.emberAnimationPhase()
         );
 
         boolean needsTextureRewrite = !params.isIdentity();
-        if (!needsTextureRewrite && !applySunGlint && !applyRainSheen) {
+        if (!needsTextureRewrite && !applySunGlint && !applyRainSheen && !applyStormStatic) {
             return;
         }
 
         if (needsTextureRewrite) {
             renderState.appendModelIdentityElement(params);
         }
-        if (applySunGlint || applyRainSheen) {
+        if (applySunGlint || applyRainSheen || applyStormStatic) {
             renderState.setAnimated();
         }
 
@@ -146,18 +165,22 @@ public final class ItemWeatheringRenderer {
 
             List<BakedQuad> normalizedQuadsForShimmer = null;
             if (needsTextureRewrite) {
-                normalizedQuadsForShimmer = rewriteLayer(renderState, layer, layerAcc, quads, params);
-            } else if (applySunGlint || applyRainSheen) {
+                normalizedQuadsForShimmer = rewriteLayer(renderState, layer, layerAcc, quads, params, allow3dOverlays);
+            } else if (applySunGlint || applyRainSheen || applyStormStatic) {
                 normalizedQuadsForShimmer = normalizeQuadsToUnitUv(quads);
             }
 
             if (normalizedQuadsForShimmer != null && !normalizedQuadsForShimmer.isEmpty()) {
                 if (applyRainSheen) {
-                    appendGpuShimmerLayer(renderState, layerAcc, normalizedQuadsForShimmer,
+                    appendGpuOverlayLayer(renderState, layerAcc, normalizedQuadsForShimmer,
                             WeatheringRenderTypes.itemRainSheen(wetness, displayContext));
                 }
+                if (applyStormStatic) {
+                    appendGpuOverlayLayer(renderState, layerAcc, normalizedQuadsForShimmer,
+                            WeatheringRenderTypes.itemStormStatic(storm));
+                }
                 if (applySunGlint) {
-                    appendGpuShimmerLayer(renderState, layerAcc, normalizedQuadsForShimmer,
+                    appendGpuOverlayLayer(renderState, layerAcc, normalizedQuadsForShimmer,
                             WeatheringRenderTypes.itemSunGlint(sunlight));
                 }
             }
@@ -169,7 +192,8 @@ public final class ItemWeatheringRenderer {
             ItemStackRenderState.LayerRenderState primaryLayer,
             LayerRenderStateAccessor primaryAcc,
             List<BakedQuad> originalQuads,
-            WearParams params
+            WearParams params,
+            boolean allow3dEmissive
     ) {
         Map<TextureAtlasSprite, List<BakedQuad>> bySprite = new LinkedHashMap<>();
         for (BakedQuad quad : originalQuads) {
@@ -209,23 +233,29 @@ public final class ItemWeatheringRenderer {
                 copyLayerMetadata(extra, primaryAcc);
                 extra.prepareQuadList().addAll(remapped);
             }
+
+            // Fullbright glowing Nether embers on 3D held weapons/tools!
+            Identifier emberTex = asset.emberTextureId();
+            if (allow3dEmissive && emberTex != null && !remapped.isEmpty()) {
+                appendGpuOverlayLayer(state, primaryAcc, remapped, WeatheringRenderTypes.itemEmissive(emberTex));
+            }
         }
         return allRemapped;
     }
 
-    private static void appendGpuShimmerLayer(
+    private static void appendGpuOverlayLayer(
             ItemStackRenderState state,
             LayerRenderStateAccessor sourceAcc,
             List<BakedQuad> unitUvQuads,
-            RenderType shimmerType
+            RenderType overlayType
     ) {
-        ItemStackRenderState.LayerRenderState shimmerLayer = state.newLayer();
-        shimmerLayer.setRenderType(shimmerType);
-        shimmerLayer.setUsesBlockLight(sourceAcc.gearWeathering$getUsesBlockLight());
-        shimmerLayer.setTransform(sourceAcc.gearWeathering$getTransform());
-        shimmerLayer.setFoilType(ItemStackRenderState.FoilType.NONE);
-        shimmerLayer.setExtents(sourceAcc.gearWeathering$getExtents());
-        shimmerLayer.prepareQuadList().addAll(unitUvQuads);
+        ItemStackRenderState.LayerRenderState overlayLayer = state.newLayer();
+        overlayLayer.setRenderType(overlayType);
+        overlayLayer.setUsesBlockLight(sourceAcc.gearWeathering$getUsesBlockLight());
+        overlayLayer.setTransform(sourceAcc.gearWeathering$getTransform());
+        overlayLayer.setFoilType(ItemStackRenderState.FoilType.NONE);
+        overlayLayer.setExtents(sourceAcc.gearWeathering$getExtents());
+        overlayLayer.prepareQuadList().addAll(unitUvQuads);
     }
 
     private static void copyLayerMetadata(ItemStackRenderState.LayerRenderState target, LayerRenderStateAccessor source) {
@@ -286,7 +316,6 @@ public final class ItemWeatheringRenderer {
             float nu3 = clamp01((UVPair.unpackU(quad.packedUV3()) - u0) / uSpan);
             float nv3 = clamp01((UVPair.unpackV(quad.packedUV3()) - v0) / vSpan);
 
-            // Real 3D silhouette edge chipping: drop extruded side-bevel quads sitting on chipped pixels
             if (asset.hasChippedPixels() && isSideBevelDirection(quad.direction())) {
                 float midU = (nu0 + nu1 + nu2 + nu3) * 0.25f;
                 float midV = (nv0 + nv1 + nv2 + nv3) * 0.25f;
@@ -334,6 +363,11 @@ public final class ItemWeatheringRenderer {
             return Minecraft.getInstance().player;
         }
         return null;
+    }
+
+    private static float scaleIntensity(float value, float intensity) {
+        if (value <= 0.0f) return 0.0f;
+        return ProceduralNoise.clamp01(value * intensity);
     }
 
     private static float clamp01(float value) {

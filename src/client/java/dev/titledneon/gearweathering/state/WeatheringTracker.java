@@ -66,13 +66,14 @@ public final class WeatheringTracker {
                     config.enableFrost,
                     config.enableRainWetness,
                     config.enableMud,
-                    config.enableNetherAsh
+                    config.enableSand,
+                    config.enableNetherAsh,
+                    config.enableThunderStatic
             );
             state.markUpdated(tickCounter);
             WeatheringParticleEffects.tickPlayerParticles(level, player, state, isLocal);
         }
 
-        // Periodically prune players who left the loaded client area
         if (tickCounter % 100L == 0L) {
             long cutoff = tickCounter - STALE_EVICTION_TICKS;
             PLAYER_STATES.entrySet().removeIf(entry -> entry.getValue().lastUpdatedTick() < cutoff);

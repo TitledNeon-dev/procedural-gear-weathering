@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Manages cached procedural GPU dynamic textures for items and real alpha-masked armor overlays.
- * Loads actual armor & item textures from whatever resource pack is active and frees evicted GPU
+ * Loads actual armor &amp; item textures from whatever resource pack is active and frees evicted GPU
  * textures cleanly on LRU eviction or resource pack reload (F3+T).
  */
 public final class ProceduralTextureManager {
@@ -40,7 +40,12 @@ public final class ProceduralTextureManager {
 
     private static LruCache<ItemCacheKey, WeatheredItemAsset> createItemCache() {
         int maxEntries = GearWeatheringClient.config().maxOverlayCacheEntries;
-        return new LruCache<>(maxEntries, asset -> releaseTexture(asset.textureId()));
+        return new LruCache<>(maxEntries, asset -> {
+            releaseTexture(asset.textureId());
+            if (asset.emberTextureId() != null) {
+                releaseTexture(asset.emberTextureId());
+            }
+        });
     }
 
     private static LruCache<ArmorCacheKey, WeatheredArmorAsset> createArmorCache() {
@@ -70,10 +75,11 @@ public final class ProceduralTextureManager {
             return null;
         }
 
+        int seed = spriteName.hashCode();
         int[] weatheredArgb = ProceduralWearSynthesizer.synthesizeItem(
                 source.baseArgb,
                 source.mask,
-                spriteName.hashCode(),
+                seed,
                 params
         );
 
@@ -94,8 +100,27 @@ public final class ProceduralTextureManager {
             }
         }
 
-        Identifier textureId = uploadArgbTexture("dynamic/item_" + TEXTURE_SEQ.getAndIncrement(), source.width, source.height, weatheredArgb);
-        WeatheredItemAsset asset = new WeatheredItemAsset(textureId, source.width, source.height, chipped);
+        Identifier textureId = uploadArgbTexture(
+                "dynamic/item_" + TEXTURE_SEQ.getAndIncrement(),
+                source.width,
+                source.height,
+                weatheredArgb
+        );
+
+        Identifier emberId = null;
+        if (params.ashEmberLevel() > 0.0f) {
+            int[] emberArgb = ProceduralWearSynthesizer.synthesizeItemEmbers(source.mask, chipped, seed, params);
+            if (hasAnyVisiblePixel(emberArgb)) {
+                emberId = uploadArgbTexture(
+                        "dynamic/item_ember_" + TEXTURE_SEQ.getAndIncrement(),
+                        source.width,
+                        source.height,
+                        emberArgb
+                );
+            }
+        }
+
+        WeatheredItemAsset asset = new WeatheredItemAsset(textureId, emberId, source.width, source.height, chipped);
         itemCache.put(key, asset);
         return asset;
     }
@@ -134,17 +159,28 @@ public final class ProceduralTextureManager {
         Identifier emberId = null;
         if (params.ashEmberLevel() > 0.0f) {
             int[] emberArgb = ProceduralWearSynthesizer.synthesizeArmorEmbers(armorSource.mask, params, seed);
-            emberId = uploadArgbTexture(
-                    "dynamic/armor_ember_" + TEXTURE_SEQ.getAndIncrement(),
-                    armorSource.width,
-                    armorSource.height,
-                    emberArgb
-            );
+            if (hasAnyVisiblePixel(emberArgb)) {
+                emberId = uploadArgbTexture(
+                        "dynamic/armor_ember_" + TEXTURE_SEQ.getAndIncrement(),
+                        armorSource.width,
+                        armorSource.height,
+                        emberArgb
+                );
+            }
         }
 
         WeatheredArmorAsset asset = new WeatheredArmorAsset(overlayId, emberId);
         armorCache.put(key, asset);
         return asset;
+    }
+
+    private static boolean hasAnyVisiblePixel(int[] argb) {
+        for (int p : argb) {
+            if (((p >>> 24) & 0xFF) > 10) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static PixelSource getOrExtractSpriteSource(SpriteContents contents) {
@@ -272,7 +308,13 @@ public final class ProceduralTextureManager {
     private record ArmorCacheKey(Identifier baseArmorTexture, boolean isLeggingsLayer, WearParams params, int seed) {
     }
 
-    public record WeatheredItemAsset(Identifier textureId, int width, int height, boolean[] chippedPixels) {
+    public record WeatheredItemAsset(
+            Identifier textureId,
+            Identifier emberTextureId,
+            int width,
+            int height,
+            boolean[] chippedPixels
+    ) {
         public boolean hasChippedPixels() {
             return chippedPixels != null;
         }

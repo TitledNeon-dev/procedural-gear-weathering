@@ -6,23 +6,38 @@ package dev.titledneon.gearweathering.state;
 public final class GearWeatheringState {
     /** 30 seconds at 20 ticks/sec for Nether combat smoldering embers. */
     public static final int NETHER_EMBER_DURATION_TICKS = 600;
+    /** 12 seconds at 20 ticks/sec for lightning-strike static charge surge. */
+    public static final int STORM_SURGE_DURATION_TICKS = 240;
+    /** 3.5 seconds freshly-forged sheen pulse after repairing gear on an anvil. */
+    public static final int REPAIR_FLASH_DURATION_TICKS = 70;
 
     private float frostLevel;
     private float bootSnowLevel;
     private float mudLevel;
+    private float sandLevel;
+    private boolean redSandTone;
     private float ashEmberLevel;
     private float wetnessLevel;
+    private float stormChargeLevel;
     private float sunlightExposure;
+
+    private boolean inColdBiome;
+    private boolean movingOnGround;
+    private boolean tookDamageThisStep;
 
     private float lastFrostDelta;
     private float lastBootSnowDelta;
     private float lastMudDelta;
+    private float lastSandDelta;
     private float lastWetnessDelta;
 
     private int emberTicksRemaining;
+    private int stormSurgeTicksRemaining;
+    private int repairFlashTicksRemaining;
     private int lastHurtTime;
     private boolean lastSwinging;
     private long lastUpdatedTick;
+    private long lastSteamSoundTick = -200L;
 
     public float frostLevel() {
         return frostLevel;
@@ -78,6 +93,28 @@ public final class GearWeatheringState {
         return mudLevel > 0.02f && lastMudDelta < -0.015f;
     }
 
+    public float sandLevel() {
+        return sandLevel;
+    }
+
+    public void setSandLevel(float value) {
+        float clamped = clamp01(value);
+        this.lastSandDelta = clamped - this.sandLevel;
+        this.sandLevel = clamped;
+    }
+
+    public float lastSandDelta() {
+        return lastSandDelta;
+    }
+
+    public boolean redSandTone() {
+        return redSandTone;
+    }
+
+    public void setRedSandTone(boolean redSandTone) {
+        this.redSandTone = redSandTone;
+    }
+
     public float ashEmberLevel() {
         return ashEmberLevel;
     }
@@ -105,12 +142,75 @@ public final class GearWeatheringState {
         return wetnessLevel > 0.08f && lastWetnessDelta < -0.025f;
     }
 
+    public float stormChargeLevel() {
+        return stormChargeLevel;
+    }
+
+    public void setStormChargeLevel(float value) {
+        this.stormChargeLevel = clamp01(value);
+    }
+
+    public void triggerStormSurge() {
+        this.stormSurgeTicksRemaining = STORM_SURGE_DURATION_TICKS;
+        this.stormChargeLevel = 1.0f;
+    }
+
+    public int stormSurgeTicksRemaining() {
+        return stormSurgeTicksRemaining;
+    }
+
+    public void decayStormSurge(int elapsedTicks) {
+        if (stormSurgeTicksRemaining > 0) {
+            stormSurgeTicksRemaining = Math.max(0, stormSurgeTicksRemaining - Math.max(0, elapsedTicks));
+        }
+    }
+
+    public void triggerRepairFlash() {
+        this.repairFlashTicksRemaining = REPAIR_FLASH_DURATION_TICKS;
+    }
+
+    public float repairFlashStrength() {
+        return repairFlashTicksRemaining > 0
+                ? (float) repairFlashTicksRemaining / (float) REPAIR_FLASH_DURATION_TICKS
+                : 0.0f;
+    }
+
+    public void decayRepairFlash(int elapsedTicks) {
+        if (repairFlashTicksRemaining > 0) {
+            repairFlashTicksRemaining = Math.max(0, repairFlashTicksRemaining - Math.max(0, elapsedTicks));
+        }
+    }
+
     public float sunlightExposure() {
-        return sunlightExposure;
+        return Math.max(sunlightExposure, repairFlashStrength());
     }
 
     public void setSunlightExposure(float value) {
         this.sunlightExposure = clamp01(value);
+    }
+
+    public boolean inColdBiome() {
+        return inColdBiome;
+    }
+
+    public void setInColdBiome(boolean inColdBiome) {
+        this.inColdBiome = inColdBiome;
+    }
+
+    public boolean movingOnGround() {
+        return movingOnGround;
+    }
+
+    public void setMovingOnGround(boolean movingOnGround) {
+        this.movingOnGround = movingOnGround;
+    }
+
+    public boolean tookDamageThisStep() {
+        return tookDamageThisStep;
+    }
+
+    public void setTookDamageThisStep(boolean tookDamageThisStep) {
+        this.tookDamageThisStep = tookDamageThisStep;
     }
 
     public int emberTicksRemaining() {
@@ -136,12 +236,24 @@ public final class GearWeatheringState {
         ashEmberLevel = (float) emberTicksRemaining / (float) NETHER_EMBER_DURATION_TICKS;
     }
 
-    public boolean detectCombatPulse(int currentHurtTime, boolean currentlySwinging) {
+    public boolean detectDamagePulse(int currentHurtTime) {
         boolean tookHit = currentHurtTime > lastHurtTime && currentHurtTime > 0;
-        boolean startedSwing = currentlySwinging && !lastSwinging;
         this.lastHurtTime = currentHurtTime;
+        return tookHit;
+    }
+
+    public boolean detectSwingPulse(boolean currentlySwinging) {
+        boolean startedSwing = currentlySwinging && !lastSwinging;
         this.lastSwinging = currentlySwinging;
-        return tookHit || startedSwing;
+        return startedSwing;
+    }
+
+    public boolean canPlaySteamSound(long currentTick) {
+        if (currentTick - lastSteamSoundTick >= 90L) {
+            lastSteamSoundTick = currentTick;
+            return true;
+        }
+        return false;
     }
 
     public long lastUpdatedTick() {
@@ -153,7 +265,13 @@ public final class GearWeatheringState {
     }
 
     public boolean hasActiveWeathering() {
-        return frostLevel > 0.01f || bootSnowLevel > 0.01f || wetnessLevel > 0.01f || mudLevel > 0.01f || ashEmberLevel > 0.01f;
+        return frostLevel > 0.01f
+                || bootSnowLevel > 0.01f
+                || wetnessLevel > 0.01f
+                || mudLevel > 0.01f
+                || sandLevel > 0.01f
+                || ashEmberLevel > 0.01f
+                || stormChargeLevel > 0.01f;
     }
 
     private static float clamp01(float value) {

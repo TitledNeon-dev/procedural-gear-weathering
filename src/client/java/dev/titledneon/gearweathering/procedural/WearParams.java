@@ -6,7 +6,7 @@ import dev.titledneon.gearweathering.state.DurabilityStage;
  * Immutable quantized key + parameters describing the CPU-cached crisp pixel-art
  * wear and weathering state for an item or armor piece.
  *
- * <p>Smooth 60-240 FPS animations (sunlit metallic shimmer & flowing rain streaks)
+ * <p>Smooth 60-240 FPS animations (sunlit metallic shimmer, flowing rain beads, and thunderstorm static)
  * run on the GPU via {@code WeatheringRenderTypes}, keeping this cache compact and fast.
  */
 public record WearParams(
@@ -16,6 +16,8 @@ public record WearParams(
         float bootSnowLevel,
         float wetnessLevel,
         float mudLevel,
+        float sandLevel,
+        boolean redSandTone,
         float ashEmberLevel,
         boolean allowEdgeChipping,
         int emberPhaseStep
@@ -24,6 +26,7 @@ public record WearParams(
     public static final int BOOT_SNOW_STEPS = 5;
     public static final int WETNESS_STEPS = 4;
     public static final int MUD_STEPS = 6;
+    public static final int SAND_STEPS = 5;
     public static final int ASH_STEPS = 5;
     public static final int WEAR_STEPS = 6;
     public static final int EMBER_PHASES = 4;
@@ -35,6 +38,25 @@ public record WearParams(
             float bootSnowLevel,
             float wetnessLevel,
             float mudLevel,
+            float ashEmberLevel,
+            boolean allowEdgeChipping,
+            int emberPhaseStep
+    ) {
+        return quantized(
+                stage, remainingDurabilityRatio, frostLevel, bootSnowLevel,
+                wetnessLevel, mudLevel, 0.0f, false, ashEmberLevel, allowEdgeChipping, emberPhaseStep
+        );
+    }
+
+    public static WearParams quantized(
+            DurabilityStage stage,
+            float remainingDurabilityRatio,
+            float frostLevel,
+            float bootSnowLevel,
+            float wetnessLevel,
+            float mudLevel,
+            float sandLevel,
+            boolean redSandTone,
             float ashEmberLevel,
             boolean allowEdgeChipping,
             int emberPhaseStep
@@ -55,11 +77,13 @@ public record WearParams(
         float qBootSnow = quantizeFloat(bootSnowLevel, BOOT_SNOW_STEPS);
         float qWet = quantizeFloat(wetnessLevel, WETNESS_STEPS);
         float qMud = quantizeFloat(mudLevel, MUD_STEPS);
+        float qSand = quantizeFloat(sandLevel, SAND_STEPS);
+        boolean qRedSand = qSand > 0.0f && redSandTone;
         float qAsh = quantizeFloat(ashEmberLevel, ASH_STEPS);
         int qEmberPhase = qAsh > 0.0f ? Math.floorMod(emberPhaseStep, EMBER_PHASES) : 0;
 
         return new WearParams(
-                stage, qWear, qFrost, qBootSnow, qWet, qMud, qAsh,
+                stage, qWear, qFrost, qBootSnow, qWet, qMud, qSand, qRedSand, qAsh,
                 allowEdgeChipping, qEmberPhase
         );
     }
@@ -70,6 +94,7 @@ public record WearParams(
                 && bootSnowLevel <= 0.0f
                 && wetnessLevel <= 0.0f
                 && mudLevel <= 0.0f
+                && sandLevel <= 0.0f
                 && ashEmberLevel <= 0.0f;
     }
 

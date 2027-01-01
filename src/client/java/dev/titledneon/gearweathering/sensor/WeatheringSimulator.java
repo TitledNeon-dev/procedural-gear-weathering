@@ -7,9 +7,11 @@ import dev.titledneon.gearweathering.state.GearWeatheringState;
  *
  * <p>Physical pacing rules:
  * <ul>
- *   <li>Walking in a clear snowy biome coats ONLY boots & lower shins gradually (~20-25s).</li>
- *   <li>Upper-body & blade hoarfrost accumulates ONLY during active snowfall (~35-40s) or powder snow freezing.</li>
- *   <li>Rain visibly wets armor & weapons over ~16-18s (instant ~2s in rivers), with dripping water particles.</li>
+ *   <li>Walking in a clear snowy biome coats ONLY boots &amp; lower shins gradually (~20-25s).</li>
+ *   <li>Upper-body &amp; blade hoarfrost accumulates ONLY during active snowfall (~35-40s) or powder snow freezing.</li>
+ *   <li>Rain visibly wets armor &amp; weapons over ~16-18s (instant ~2s in rivers), with dripping water particles.</li>
+ *   <li>Thunderstorms &amp; nearby lightning strikes charge metallic gear with crackling static electricity.</li>
+ *   <li>Deserts &amp; Badlands gradually coat boots/lower gear in golden sand or warm terracotta dust (~15s moving).</li>
  *   <li>Campfires, furnaces, fire, and lava melt frost/boot-snow and dry rain with steam.</li>
  * </ul>
  */
@@ -17,6 +19,7 @@ public final class WeatheringSimulator {
     private WeatheringSimulator() {
     }
 
+    /** Convenience overload preserving backwards compatibility for tests & callers. */
     public static void step(
             GearWeatheringState state,
             EnvironmentSample sample,
@@ -26,7 +29,26 @@ public final class WeatheringSimulator {
             boolean enableMud,
             boolean enableNetherAsh
     ) {
+        step(state, sample, elapsedTicks, enableFrost, enableRainWetness, enableMud, true, enableNetherAsh, true);
+    }
+
+    public static void step(
+            GearWeatheringState state,
+            EnvironmentSample sample,
+            int elapsedTicks,
+            boolean enableFrost,
+            boolean enableRainWetness,
+            boolean enableMud,
+            boolean enableSand,
+            boolean enableNetherAsh,
+            boolean enableThunderStatic
+    ) {
         float dtSeconds = Math.max(0.05f, elapsedTicks / 20.0f);
+
+        state.setInColdBiome(sample.inColdBiome());
+        state.setMovingOnGround(sample.movingOnGround());
+        state.setTookDamageThisStep(sample.tookDamagePulse());
+        state.decayRepairFlash(elapsedTicks);
 
         // --- 1. Rain & Water Wetness ---
         if (!enableRainWetness) {
@@ -129,7 +151,29 @@ public final class WeatheringSimulator {
             state.setMudLevel(mud);
         }
 
-        // --- 4. Nether Ash & Smoldering Embers (30s = 600 ticks after combat in Nether) ---
+        // --- 4. Desert Sand & Badlands Red Dust (boots/lower legs & tool edges; washed off by water/rain) ---
+        if (!enableSand) {
+            state.setSandLevel(0.0f);
+        } else {
+            float sand = state.sandLevel();
+            if (sample.inWater()) {
+                sand -= 0.55f * dtSeconds;
+            } else if (sample.inRain()) {
+                sand -= 0.18f * dtSeconds;
+            } else if (sample.inSandOrDust() && !sample.inSwampOrMud()) {
+                float sandRate = sample.movingOnGround() ? 0.068f : 0.012f; // ~15s running across desert/badlands
+                sand += sandRate * dtSeconds;
+                if (sand > 0.05f) {
+                    state.setRedSandTone(sample.inRedSandZone());
+                }
+            } else {
+                // Shakes off naturally while walking on stone/grass
+                sand -= (sample.movingOnGround() ? 0.016f : 0.004f) * dtSeconds;
+            }
+            state.setSandLevel(sand);
+        }
+
+        // --- 5. Nether Ash & Smoldering Embers (30s = 600 ticks after combat in Nether) ---
         if (!enableNetherAsh) {
             state.decayEmbers(GearWeatheringState.NETHER_EMBER_DURATION_TICKS);
         } else {
@@ -149,6 +193,32 @@ public final class WeatheringSimulator {
                 }
             } else {
                 state.decayEmbers(elapsedTicks);
+            }
+        }
+
+        // --- 6. Thunderstorm Static Charge & Lightning Surge ---
+        if (!enableThunderStatic) {
+            state.decayStormSurge(GearWeatheringState.STORM_SURGE_DURATION_TICKS);
+            state.setStormChargeLevel(0.0f);
+        } else {
+            state.decayStormSurge(elapsedTicks);
+            float charge = state.stormChargeLevel();
+            if (sample.nearbyLightning()) {
+                state.triggerStormSurge();
+            } else if (sample.inThunderstorm()) {
+                float surgeRatio = (float) state.stormSurgeTicksRemaining()
+                        / (float) GearWeatheringState.STORM_SURGE_DURATION_TICKS;
+                state.setStormChargeLevel(Math.max(charge + 0.095f * dtSeconds, surgeRatio));
+            } else if (state.stormSurgeTicksRemaining() > 0) {
+                if (sample.inWater()) {
+                    state.decayStormSurge(elapsedTicks * 6);
+                }
+                float surgeRatio = (float) state.stormSurgeTicksRemaining()
+                        / (float) GearWeatheringState.STORM_SURGE_DURATION_TICKS;
+                state.setStormChargeLevel(surgeRatio);
+            } else {
+                float dischargeRate = sample.inWater() ? 0.35f : 0.14f;
+                state.setStormChargeLevel(charge - dischargeRate * dtSeconds);
             }
         }
     }

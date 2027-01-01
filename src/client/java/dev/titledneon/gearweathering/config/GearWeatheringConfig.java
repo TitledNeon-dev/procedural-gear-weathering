@@ -23,16 +23,21 @@ public final class GearWeatheringConfig {
     public boolean enableFrost = true;
     public boolean enableRainWetness = true;
     public boolean enableMud = true;
+    public boolean enableSand = true;
     public boolean enableNetherAsh = true;
+    public boolean enableThunderStatic = true;
     public boolean enableWeatheringParticles = true;
+    public boolean enableAmbientSounds = true;
 
-    // Physical durability wear toggles
+    // Physical durability wear & combat feedback toggles
     public boolean enablePhysicalWear = true;
     public boolean enablePristineGlint = true;
     public boolean enableCriticalSparks = true;
+    public boolean enableCombatClashSparks = true;
     public boolean enableAnvilRepairSparks = true;
 
-    // Performance tuning
+    // Tuning
+    public float effectIntensity = 1.0f;
     public int sensorUpdateIntervalTicks = 5;
     public int maxOverlayCacheEntries = 384;
 
@@ -60,6 +65,26 @@ public final class GearWeatheringConfig {
         return defaults;
     }
 
+    public void resetDefaults() {
+        enabled = true;
+        enableFrost = true;
+        enableRainWetness = true;
+        enableMud = true;
+        enableSand = true;
+        enableNetherAsh = true;
+        enableThunderStatic = true;
+        enableWeatheringParticles = true;
+        enableAmbientSounds = true;
+        enablePhysicalWear = true;
+        enablePristineGlint = true;
+        enableCriticalSparks = true;
+        enableCombatClashSparks = true;
+        enableAnvilRepairSparks = true;
+        effectIntensity = 1.0f;
+        sensorUpdateIntervalTicks = 5;
+        maxOverlayCacheEntries = 384;
+    }
+
     public void save() {
         sanitize();
         Path path = configPath();
@@ -72,10 +97,16 @@ public final class GearWeatheringConfig {
     }
 
     private void sanitize() {
+        if (Float.isNaN(effectIntensity) || effectIntensity < 0.4f) {
+            effectIntensity = 0.4f;
+        } else if (effectIntensity > 1.5f) {
+            effectIntensity = 1.5f;
+        }
+
         if (sensorUpdateIntervalTicks < 1) {
             sensorUpdateIntervalTicks = 1;
-        } else if (sensorUpdateIntervalTicks > 40) {
-            sensorUpdateIntervalTicks = 40;
+        } else if (sensorUpdateIntervalTicks > 20) {
+            sensorUpdateIntervalTicks = 20;
         }
 
         if (maxOverlayCacheEntries < 32) {

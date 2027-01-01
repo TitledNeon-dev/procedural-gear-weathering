@@ -3,18 +3,17 @@ package dev.titledneon.gearweathering.procedural;
 import dev.titledneon.gearweathering.state.DurabilityStage;
 
 /**
- * Artisan pixel-art procedural weathering & physical wear synthesizer.
+ * Artisan pixel-art procedural weathering &amp; physical wear synthesizer.
  *
  * <p>Core visual principles:
  * <ul>
- *   <li><b>Luminance-preserving shading:</b> frost, snow, mud, and soot modulate against the original
- *       armor/tool pixel shading so rivets, helmet bevels, and blade ridges always stay vivid and readable.</li>
+ *   <li><b>Luminance-preserving shading:</b> frost, snow, mud, desert/badlands sand, and soot modulate against
+ *       the original armor/tool pixel shading so rivets, helmet bevels, and blade ridges always stay vivid.</li>
  *   <li><b>Strict alpha masking:</b> never paints a single pixel outside opaque armor/item geometry.</li>
  *   <li><b>Directional battle scars:</b> crisp parametric diagonal sword slashes with bright exposed-metal
  *       bevel lips (&lt;50%) and branching edge fracture cracks + real silhouette chipping (&lt;15%).</li>
- *   <li><b>Cohesive environmental detail:</b> delicate clinging water beads in rain, 3-tone crystalline
- *       ice rims &amp; icicle tips in blizzards, jagged snowy boot cuffs, tactile mud splatters, and
- *       glowing volcanic embers nestled inside charred soot pockets.</li>
+ *   <li><b>Fullbright emissive embers:</b> glowing Nether coals are synthesized both for armor plates AND
+ *       for held weapons/tools so they illuminate in dark Nether tunnels without cluttering base sprites.</li>
  * </ul>
  */
 public final class ProceduralWearSynthesizer {
@@ -34,6 +33,14 @@ public final class ProceduralWearSynthesizer {
     private static final int MUD_MID = 0x4E351F;
     private static final int MUD_DEEP = 0x2F1E10;
 
+    // 3-tone Desert golden sand & Badlands terracotta red dust palettes
+    private static final int SAND_HIGH = 0xE8D29D;
+    private static final int SAND_MID = 0xC9AC71;
+    private static final int SAND_DEEP = 0x9C7E49;
+    private static final int RED_SAND_HIGH = 0xD67A45;
+    private static final int RED_SAND_MID = 0xB25A2C;
+    private static final int RED_SAND_DEEP = 0x803B1A;
+
     // Volcanic charred soot & glowing fiery embers
     private static final int ASH_DARK = 0x1A1416;
     private static final int ASH_MID = 0x2E2427;
@@ -48,7 +55,7 @@ public final class ProceduralWearSynthesizer {
     }
 
     /**
-     * Synthesizes shading-preserving pixel-art wear & weathering onto any item sprite (16x, 32x, 64x, 128x+).
+     * Synthesizes shading-preserving pixel-art wear &amp; weathering onto any item sprite (16x, 32x, 64x, 128x+).
      */
     public static int[] synthesizeItem(int[] baseArgb, SpriteMask mask, int itemSeed, WearParams params) {
         int width = mask.width();
@@ -115,7 +122,6 @@ public final class ProceduralWearSynthesizer {
                 // 2. RICH WET-METAL CONTRAST (rain — moving beads handled by GPU pass)
                 // ------------------------------------------------------------------
                 if (params.wetnessLevel() > 0.0f) {
-                    // Real wet-surface optics: deepens mid/shadow tones slightly more than highlights for glossy contrast
                     float wetFactor = params.wetnessLevel() * (0.22f - baseLum * 0.09f);
                     r = blendChannel(r, (WET_GLAZE >>> 16) & 0xFF, wetFactor);
                     g = blendChannel(g, (WET_GLAZE >>> 8) & 0xFF, wetFactor);
@@ -130,13 +136,11 @@ public final class ProceduralWearSynthesizer {
                     for (int s = 0; s < activeSlashes; s++) {
                         float dist = distToSegment(vx, vy, itemSlashes[s][0], itemSlashes[s][1], itemSlashes[s][2], itemSlashes[s][3]);
                         if (dist < 0.52f) {
-                            // Crisp dark steel scratch gouge
                             float depth = Math.min(0.76f, 0.44f + params.wearSeverity() * 0.38f);
                             r = blendChannel(r, (int) (r * 0.26f), depth);
                             g = blendChannel(g, (int) (g * 0.27f), depth);
                             b = blendChannel(b, (int) (b * 0.32f), depth);
                         } else {
-                            // Subtle bright exposed-metal bevel highlight on the adjacent pixel
                             float bevelDist = distToSegment(vx - 0.85f, vy - 0.85f, itemSlashes[s][0], itemSlashes[s][1], itemSlashes[s][2], itemSlashes[s][3]);
                             if (bevelDist < 0.48f) {
                                 r = blendChannel(r, 246, 0.38f);
@@ -169,7 +173,26 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 4. TACTILE SHADING-PRESERVED SWAMP MUD SPLATTERS (lower blade & guard)
+                // 4. DESERT SAND / BADLANDS RED DUST (fine dusting along guard & lower edges)
+                // ------------------------------------------------------------------
+                if (params.sandLevel() > 0.0f && !isWood) {
+                    float grain = ProceduralNoise.hashFloat(ivX, ivY, itemSeed ^ 0x6D4F2A11);
+                    float drift = ProceduralNoise.valueNoise(vx * 0.82f, vy * 0.82f, itemSeed ^ 0x6D4F2A11);
+                    boolean onGuardOrLower = ny >= 0.48f;
+                    float sandScore = drift * 0.62f + (edgeDist == 0 ? 0.18f : 0.0f) + (onGuardOrLower ? 0.20f : 0.0f);
+                    float sandThresh = 1.06f - params.sandLevel() * 0.36f;
+                    if (sandScore > sandThresh && grain > 0.34f) {
+                        int baseSand = pickSandTone(params.redSandTone(), grain, drift);
+                        int shadedSand = modulateShade(baseSand, baseLum, 0.76f, 0.36f);
+                        float mix = 0.56f + params.sandLevel() * 0.22f;
+                        r = blendChannel(r, (shadedSand >>> 16) & 0xFF, mix);
+                        g = blendChannel(g, (shadedSand >>> 8) & 0xFF, mix);
+                        b = blendChannel(b, shadedSand & 0xFF, mix);
+                    }
+                }
+
+                // ------------------------------------------------------------------
+                // 5. TACTILE SHADING-PRESERVED SWAMP MUD SPLATTERS (lower blade & guard)
                 // ------------------------------------------------------------------
                 if (params.mudLevel() > 0.0f && !isWood) {
                     float h = ProceduralNoise.hashFloat(ivX, ivY, itemSeed ^ 0x2B992DD);
@@ -187,25 +210,22 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 5. VOLCANIC CHARRED SOOT & COHESIVE EMBER POCKETS (Nether)
+                // 6. VOLCANIC CHARRED SOOT & COHESIVE EMBER POCKETS (Nether)
                 // ------------------------------------------------------------------
                 if (params.ashEmberLevel() > 0.0f && !isWood) {
-                    float soot = ProceduralNoise.valueNoise(vx * 0.70f, vy * 0.70f, itemSeed ^ 0x55AA33CC);
-                    float edgeBonus = edgeDist == 0 ? 0.16f : 0.0f;
+                    float sootScore = computeItemSootScore(vx, vy, edgeDist, itemSeed);
                     float sootThresh = 0.88f - params.ashEmberLevel() * 0.30f;
-                    boolean isSooted = (soot + edgeBonus) > sootThresh;
-                    if (isSooted) {
-                        int col = soot > 0.62f ? ASH_DARK : ASH_MID;
+                    if (sootScore > sootThresh) {
+                        int col = sootScore > sootThresh + 0.14f ? ASH_DARK : ASH_MID;
                         int shadedAsh = modulateShade(col, baseLum, 0.75f, 0.35f);
                         r = blendChannel(r, (shadedAsh >>> 16) & 0xFF, 0.78f);
                         g = blendChannel(g, (shadedAsh >>> 8) & 0xFF, 0.78f);
                         b = blendChannel(b, shadedAsh & 0xFF, 0.78f);
 
-                        // Glowing embers nestled INSIDE charred soot pockets!
+                        // Warm ember tint on base sprite (paired with fullbright emissive layer in 3D!)
                         float ember = ProceduralNoise.hashFloat(ivX, ivY, itemSeed ^ 0xDEADBEEF);
                         if (ember > (0.93f - params.ashEmberLevel() * 0.06f)) {
-                            float pulse = 0.5f + 0.5f * (float) Math.sin((params.emberPhaseStep() * Math.PI * 0.5) + ember * 6.283f);
-                            int eCol = pulse > 0.78f ? EMBER_CORE : (pulse > 0.35f ? EMBER_HOT : EMBER_RED);
+                            int eCol = pickEmberColor(ember, params.emberPhaseStep());
                             r = (eCol >>> 16) & 0xFF;
                             g = (eCol >>> 8) & 0xFF;
                             b = eCol & 0xFF;
@@ -214,7 +234,7 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 6. SHADING-PRESERVED CRYSTALLINE BLADE & GUARD FROST (spares center & grip!)
+                // 7. SHADING-PRESERVED CRYSTALLINE BLADE & GUARD FROST (spares center & grip!)
                 // ------------------------------------------------------------------
                 if (params.frostLevel() > 0.0f && !isWood && ny < 0.78f) {
                     float crystal = ProceduralNoise.hashFloat(ivX, ivY, itemSeed ^ 0x1F2E3D4C);
@@ -222,7 +242,6 @@ public final class ProceduralWearSynthesizer {
                     boolean onEdge = edgeDist == 0;
                     boolean onGuard = Math.abs(ny - 0.62f) < 0.11f;
 
-                    // Focus on outer silhouette edge & crossguard corners — keep central blade core gleaming!
                     float score = (onEdge ? 0.54f : 0.08f)
                             + (onGuard && onEdge ? 0.24f : (onGuard ? 0.12f : 0.0f))
                             + (1.0f - ny) * 0.16f
@@ -256,6 +275,52 @@ public final class ProceduralWearSynthesizer {
     }
 
     /**
+     * Generates a transparent fullbright emissive ember mask for held weapons &amp; tools
+     * (strictly aligned with opaque non-chipped blade pixels inside charred soot pockets).
+     */
+    public static int[] synthesizeItemEmbers(SpriteMask mask, boolean[] chippedPixels, int itemSeed, WearParams params) {
+        int width = mask.width();
+        int height = mask.height();
+        int[] out = new int[width * height];
+
+        if (params.ashEmberLevel() <= 0.0f || mask.opaqueCount() == 0) {
+            return out;
+        }
+
+        float invScale = 1.0f / mask.scaleFactor();
+        float sootThresh = 0.88f - params.ashEmberLevel() * 0.30f;
+
+        for (int y = 0; y < height; y++) {
+            int row = y * width;
+            float vy = y * invScale;
+            int ivY = (int) vy;
+            for (int x = 0; x < width; x++) {
+                int idx = row + x;
+                if (!mask.isOpaque(x, y) || mask.isWoodLike(x, y)) {
+                    continue;
+                }
+                if (chippedPixels != null && chippedPixels[idx]) {
+                    continue;
+                }
+                float vx = x * invScale;
+                int ivX = (int) vx;
+                int edgeDist = mask.edgeDistance(x, y);
+                if (computeItemSootScore(vx, vy, edgeDist, itemSeed) <= sootThresh) {
+                    continue;
+                }
+                float ember = ProceduralNoise.hashFloat(ivX, ivY, itemSeed ^ 0xDEADBEEF);
+                if (ember > (0.93f - params.ashEmberLevel() * 0.06f)) {
+                    float pulse = 0.5f + 0.5f * (float) Math.sin((params.emberPhaseStep() * Math.PI * 0.5) + ember * 6.283f);
+                    int eCol = pickEmberColor(ember, params.emberPhaseStep());
+                    int aByte = Math.min(255, Math.max(150, Math.round((0.70f + 0.30f * pulse) * params.ashEmberLevel() * 255.0f)));
+                    out[idx] = (aByte << 24) | eCol;
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
      * Generates a shading-preserving crisp pixel-art armor weathering overlay strictly masked to
      * the REAL opaque pixels of the active armor texture ({@code baseArmorArgb} / {@code armorMask}).
      */
@@ -278,7 +343,6 @@ public final class ProceduralWearSynthesizer {
         float scaleY = height / 32.0f;
         int edgeUnit = Math.max(1, Math.round(scaleX));
 
-        // Deterministic directional battle-slash scars across helmet, chestplate, pauldrons & legs
         float[][] armorSlashes = buildArmorSlashLines(isLeggingsLayer, seed);
 
         for (int y = 0; y < height; y++) {
@@ -309,7 +373,6 @@ public final class ProceduralWearSynthesizer {
                 // 1. RICH WET-METAL DARKENING (rain — moving droplets handled by GPU pass)
                 // ------------------------------------------------------------------
                 if (params.wetnessLevel() > 0.0f) {
-                    // Rich glossy contrast darkening (deeper on darker armor pixels, lighter on bright bevels)
                     float wetAlpha = (0.10f + params.wetnessLevel() * 0.16f) * (1.15f - baseLum * 0.45f);
                     r = (WET_GLAZE >>> 16) & 0xFF;
                     g = (WET_GLAZE >>> 8) & 0xFF;
@@ -327,13 +390,11 @@ public final class ProceduralWearSynthesizer {
                     for (int s = 0; s < slashCount; s++) {
                         float d = distToSegment(vx, vy, armorSlashes[s][0], armorSlashes[s][1], armorSlashes[s][2], armorSlashes[s][3]);
                         if (d < 0.56f) {
-                            // Crisp dark battle-scar gouge
                             r = 18;
                             g = 21;
                             b = 27;
                             aByte = Math.max(aByte, params.durabilityStage() == DurabilityStage.CRITICAL ? 225 : 175);
                         } else {
-                            // Bright metallic bevel catch-light directly beside the scratch
                             float bd = distToSegment(vx - 0.90f, vy - 0.90f, armorSlashes[s][0], armorSlashes[s][1], armorSlashes[s][2], armorSlashes[s][3]);
                             if (bd < 0.50f) {
                                 r = 240;
@@ -346,7 +407,31 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 3. SHADING-PRESERVED SWAMP MUD (organic jagged splash on boots/shins)
+                // 3. DESERT SAND / BADLANDS RED DUST (boots, lower shins & faint lower trim)
+                // ------------------------------------------------------------------
+                if (params.sandLevel() > 0.0f && isLowerLegOrBootZone(vx, vy, isLeggingsLayer)) {
+                    float heightFromBottom = 31.5f - vy;
+                    float maxReach = (isLeggingsLayer ? 6.5f : 5.2f) * params.sandLevel();
+                    float drift = ProceduralNoise.valueNoise(vx * 0.78f, vy * 0.78f, seed ^ 0x3C6EF372);
+                    float grain = ProceduralNoise.hashFloat(ivx, ivy, seed ^ 0x7A4B1C2D);
+                    float wave = (drift - 0.48f) * 2.8f;
+
+                    boolean inDustBand = heightFromBottom <= (maxReach + wave);
+                    boolean isFleck = heightFromBottom <= (maxReach + 2.6f) && grain > (0.86f - params.sandLevel() * 0.12f);
+                    if (inDustBand || isFleck) {
+                        int baseSand = pickSandTone(params.redSandTone(), grain, drift);
+                        int shaded = modulateShade(baseSand, baseLum, 0.74f, 0.40f);
+                        r = (shaded >>> 16) & 0xFF;
+                        g = (shaded >>> 8) & 0xFF;
+                        b = shaded & 0xFF;
+                        aByte = isFleck && !inDustBand
+                                ? Math.round(145 + params.sandLevel() * 45.0f)
+                                : Math.round(170 + params.sandLevel() * 55.0f);
+                    }
+                }
+
+                // ------------------------------------------------------------------
+                // 4. SHADING-PRESERVED SWAMP MUD (organic jagged splash on boots/shins)
                 // ------------------------------------------------------------------
                 if (params.mudLevel() > 0.0f && isLowerLegOrBootZone(vx, vy, isLeggingsLayer)) {
                     float heightFromBottom = 31.5f - vy;
@@ -365,7 +450,6 @@ public final class ProceduralWearSynthesizer {
                         } else {
                             baseMud = MUD_MID;
                         }
-                        // Preserve boot pixel-art bevel & toe-cap shading!
                         int shaded = modulateShade(baseMud, baseLum, 0.68f, 0.48f);
                         r = (shaded >>> 16) & 0xFF;
                         g = (shaded >>> 8) & 0xFF;
@@ -375,35 +459,28 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 4. SHADING-PRESERVED BOOT SNOW (3-tone JAPPA snow cuff on boots/shins)
+                // 5. SHADING-PRESERVED GROUND SNOW ON BOOTS & LOWER SHINS
                 // ------------------------------------------------------------------
                 if (params.bootSnowLevel() > 0.0f && isLowerLegOrBootZone(vx, vy, isLeggingsLayer)) {
                     float heightFromBottom = 31.5f - vy;
-                    float maxReach = (isLeggingsLayer ? 5.2f : 4.8f) * params.bootSnowLevel();
-                    float jitter = (ProceduralNoise.valueNoise(vx * 0.78f, vy * 0.78f, seed ^ 0x4E5F6A7B) - 0.45f) * 2.4f;
-                    float distFromTop = (maxReach + jitter) - heightFromBottom;
+                    float maxReach = (isLeggingsLayer ? 5.8f : 4.8f) * params.bootSnowLevel();
+                    float wave = (ProceduralNoise.valueNoise(vx * 0.72f, vy * 0.72f, seed ^ 0x4A6B8C0D) - 0.42f) * 2.4f;
+                    float flake = ProceduralNoise.hashFloat(ivx, ivy, seed ^ 0x13579BDF);
 
-                    if (distFromTop >= 0.0f) {
-                        float grain = ProceduralNoise.hashFloat(ivx, ivy, seed ^ 0x4E5F6A7B);
-                        int snowCol;
-                        if (distFromTop < 0.85f) {
-                            // Bright snowy highlight lip at the top crest of the snow drift
-                            snowCol = SNOW_HIGH;
-                        } else if (heightFromBottom < 1.2f || grain < 0.28f) {
-                            // Cool glacial-blue shadow tucked near sole / snow grain
-                            snowCol = modulateShade(SNOW_SHADOW, baseLum, 0.80f, 0.25f);
-                        } else {
-                            snowCol = modulateShade(SNOW_MID, baseLum, 0.78f, 0.30f);
-                        }
-                        r = (snowCol >>> 16) & 0xFF;
-                        g = (snowCol >>> 8) & 0xFF;
-                        b = snowCol & 0xFF;
+                    float reach = maxReach + wave;
+                    if (heightFromBottom <= reach) {
+                        float margin = reach - heightFromBottom;
+                        int baseSnow = flake > 0.76f ? SNOW_HIGH : (margin > 1.1f ? SNOW_MID : SNOW_SHADOW);
+                        int shaded = modulateShade(baseSnow, baseLum, 0.80f, 0.30f);
+                        r = (shaded >>> 16) & 0xFF;
+                        g = (shaded >>> 8) & 0xFF;
+                        b = shaded & 0xFF;
                         aByte = 238;
                     }
                 }
 
                 // ------------------------------------------------------------------
-                // 5. VOLCANIC CHARRED SOOT POCKETS (Nether — edge & crevice charring)
+                // 6. VOLCANIC CHARRED SOOT POCKETS (Nether — edge & crevice charring)
                 // ------------------------------------------------------------------
                 if (params.ashEmberLevel() > 0.0f) {
                     float sootScore = computeArmorSootScore(vx, vy, edgeDist, edgeUnit, seed);
@@ -420,7 +497,7 @@ public final class ProceduralWearSynthesizer {
                 }
 
                 // ------------------------------------------------------------------
-                // 6. SHADING-PRESERVED 3-TONE BLIZZARD FROST & ICICLE RIMS
+                // 7. SHADING-PRESERVED 3-TONE BLIZZARD FROST & ICICLE RIMS
                 // ------------------------------------------------------------------
                 if (params.frostLevel() > 0.0f) {
                     float zoneWeight = computeArmorFrostZone(vx, vy, isLeggingsLayer);
@@ -428,7 +505,6 @@ public final class ProceduralWearSynthesizer {
                         boolean onRealEdge = edgeDist < edgeUnit;
                         float cluster = ProceduralNoise.valueNoise(vx * 0.82f, vy * 0.82f, seed ^ 0x778899AA);
                         float sparkleHash = ProceduralNoise.hashFloat(ivx, ivy, seed ^ 0x336699CC);
-                        // Icicle-like vertical jaggedness on side faces (y 8..12 on helmet, y 20..25 on shoulders)
                         float icicleTooth = ProceduralNoise.hashFloat(ivx, 3, seed ^ 0x5A5A5A5A) * 0.24f;
 
                         float score = zoneWeight * 0.64f + (onRealEdge ? 0.26f : 0.0f) + cluster * 0.26f + icicleTooth;
@@ -440,12 +516,10 @@ public final class ProceduralWearSynthesizer {
                             if (sparkleHash > 0.84f && margin > 0.14f) {
                                 iceCol = FROST_SPARKLE;
                             } else if (margin > 0.16f) {
-                                // Modulate with base armor luminance so helmet/pauldron bevel shading shines through!
                                 iceCol = modulateShade(FROST_HIGH, baseLum, 0.80f, 0.28f);
                             } else if (margin > 0.06f) {
                                 iceCol = modulateShade(FROST_MID, baseLum, 0.76f, 0.34f);
                             } else {
-                                // Cool 1px ice-blue rim border giving 3D frost thickness
                                 iceCol = FROST_SHADOW;
                             }
                             r = (iceCol >>> 16) & 0xFF;
@@ -496,7 +570,6 @@ public final class ProceduralWearSynthesizer {
                 int ivx = (int) vx;
                 int edgeDist = armorMask.edgeDistance(x, y);
 
-                // Cohesive design: embers ONLY smolder inside charred soot pockets!
                 if (computeArmorSootScore(vx, vy, edgeDist, edgeUnit, seed) <= sootThresh) {
                     continue;
                 }
@@ -504,13 +577,33 @@ public final class ProceduralWearSynthesizer {
                 float ember = ProceduralNoise.hashFloat(ivx, ivy, seed ^ 0xCAFEBABE);
                 if (ember > (0.935f - params.ashEmberLevel() * 0.055f)) {
                     float pulse = 0.5f + 0.5f * (float) Math.sin((params.emberPhaseStep() * Math.PI * 0.5) + ember * 6.283f);
-                    int col = pulse > 0.80f ? EMBER_CORE : (pulse > 0.32f ? EMBER_HOT : EMBER_RED);
+                    int col = pickEmberColor(ember, params.emberPhaseStep());
                     int aByte = Math.min(255, Math.max(130, Math.round((0.65f + 0.35f * pulse) * params.ashEmberLevel() * 255.0f)));
                     out[idx] = (aByte << 24) | col;
                 }
             }
         }
         return out;
+    }
+
+    private static int pickSandTone(boolean redSand, float grain, float drift) {
+        if (redSand) {
+            if (grain > 0.78f) return RED_SAND_HIGH;
+            return drift > 0.48f ? RED_SAND_MID : RED_SAND_DEEP;
+        }
+        if (grain > 0.78f) return SAND_HIGH;
+        return drift > 0.48f ? SAND_MID : SAND_DEEP;
+    }
+
+    private static int pickEmberColor(float emberHash, int phaseStep) {
+        float pulse = 0.5f + 0.5f * (float) Math.sin((phaseStep * Math.PI * 0.5) + emberHash * 6.283f);
+        return pulse > 0.78f ? EMBER_CORE : (pulse > 0.34f ? EMBER_HOT : EMBER_RED);
+    }
+
+    private static float computeItemSootScore(float vx, float vy, int edgeDist, int itemSeed) {
+        float soot = ProceduralNoise.valueNoise(vx * 0.70f, vy * 0.70f, itemSeed ^ 0x55AA33CC);
+        float edgeBonus = edgeDist == 0 ? 0.16f : 0.0f;
+        return soot + edgeBonus;
     }
 
     private static float computeArmorSootScore(float vx, float vy, int edgeDist, int edgeUnit, int seed) {
@@ -526,11 +619,6 @@ public final class ProceduralWearSynthesizer {
         return vx < 16.0f && vy >= 16.0f;
     }
 
-    /**
-     * Blizzard hoarfrost targets ONLY upper-facing ridges & edges:
-     * helmet top rim/edges (preserving center plate shading!), brow icicle teeth,
-     * chestplate pauldron tops and collar ridge.
-     */
     private static float computeArmorFrostZone(float vx, float vy, boolean isLeggingsLayer) {
         if (isLeggingsLayer) {
             if (vx >= 16.0f && vx < 40.0f && vy >= 16.0f && vy < 20.5f) {
@@ -538,7 +626,6 @@ public final class ProceduralWearSynthesizer {
             }
             return 0.0f;
         }
-        // Helmet top face (x 8..16, y 0..8) — stronger around crown rim so center keeps helmet depth!
         if (vx < 32.0f && vy < 16.0f) {
             if (vx >= 8.0f && vx < 16.0f && vy < 8.0f) {
                 float dx = Math.abs(vx - 11.5f) / 4.0f;
@@ -546,20 +633,17 @@ public final class ProceduralWearSynthesizer {
                 float rimBias = Math.max(dx, dy);
                 return 0.64f + rimBias * 0.34f;
             }
-            // Upper brow & helmet side rims (y 8..11.5)
             if (vy >= 8.0f && vy < 11.5f) {
                 return 0.76f * (1.0f - (vy - 8.0f) / 3.5f);
             }
             return 0.0f;
         }
-        // Chestplate pauldrons / shoulders (arms UV x 40..56, y 16..24.5)
         if (vx >= 40.0f && vx < 56.0f && vy >= 16.0f && vy < 24.5f) {
             if (vy < 20.0f) {
                 return 0.94f;
             }
             return 0.78f * (1.0f - (vy - 20.0f) / 4.5f);
         }
-        // Chestplate upper shoulder/collar ridge (torso UV x 16..40, y 16..22.5)
         if (vx >= 16.0f && vx < 40.0f && vy >= 16.0f && vy < 22.5f) {
             if (vy < 20.0f) {
                 return 0.84f;
@@ -569,7 +653,6 @@ public final class ProceduralWearSynthesizer {
         return 0.0f;
     }
 
-    /** Builds 3 clean parametric diagonal battle-slash lines across a virtual 16x16 blade/tool head. */
     private static float[][] buildItemSlashLines(int seed) {
         float j0 = (ProceduralNoise.hashFloat(1, 1, seed) - 0.5f) * 2.0f;
         float j1 = (ProceduralNoise.hashFloat(2, 2, seed) - 0.5f) * 2.0f;
@@ -581,7 +664,6 @@ public final class ProceduralWearSynthesizer {
         };
     }
 
-    /** Builds clean directional sword-slash battle scars positioned on real armor plates (64x32 UV space). */
     private static float[][] buildArmorSlashLines(boolean isLeggingsLayer, int seed) {
         float j0 = (ProceduralNoise.hashFloat(10, 1, seed) - 0.5f) * 1.6f;
         float j1 = (ProceduralNoise.hashFloat(20, 2, seed) - 0.5f) * 1.6f;
@@ -594,17 +676,11 @@ public final class ProceduralWearSynthesizer {
             };
         }
         return new float[][]{
-                // Chestplate front breastplate diagonal battle slash!
                 {20.5f + j0, 21.0f, 26.8f + j0, 27.2f},
-                // Helmet brow / cheek battle scratch
                 {9.5f + j1, 9.0f, 14.5f + j1, 13.5f},
-                // Chestplate back slash
                 {31.5f + j0, 21.5f, 37.5f + j0, 27.5f},
-                // Pauldron / shoulder gouge
                 {44.5f + j1, 20.0f, 49.5f + j1, 24.5f},
-                // Helmet crown / side scratch
                 {2.5f + j0, 9.5f, 7.0f + j0, 13.5f},
-                // Boot scuff slash
                 {4.5f + j1, 27.0f, 10.5f + j1, 30.8f}
         };
     }
@@ -626,7 +702,6 @@ public final class ProceduralWearSynthesizer {
         return (r * 0.299f + g * 0.587f + b * 0.114f) / 255.0f;
     }
 
-    /** Modulates a weathering pigment by underlying material brightness to preserve native pixel-art shading. */
     private static int modulateShade(int rgb, float baseLum, float minGain, float lumGain) {
         float gain = minGain + baseLum * lumGain;
         int r = Math.min(255, Math.max(0, Math.round(((rgb >>> 16) & 0xFF) * gain)));

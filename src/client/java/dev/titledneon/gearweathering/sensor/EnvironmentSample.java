@@ -10,11 +10,16 @@ public record EnvironmentSample(
         boolean inPowderSnow,
         float heatSourceStrength,
         boolean inRain,
+        boolean inThunderstorm,
+        boolean nearbyLightning,
         boolean inWater,
         boolean inSwampOrMud,
+        boolean inSandOrDust,
+        boolean inRedSandZone,
         boolean movingOnGround,
         boolean inNether,
         boolean combatActive,
+        boolean tookDamagePulse,
         boolean onFireOrNearLava,
         float sunlightExposure
 ) {

@@ -2,16 +2,19 @@ package dev.titledneon.gearweathering.mixin;
 
 import dev.titledneon.gearweathering.effects.WeatheringParticleEffects;
 import dev.titledneon.gearweathering.state.DurabilityStage;
+import dev.titledneon.gearweathering.state.WeatheringTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.AnvilBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Final;
@@ -42,6 +45,20 @@ public abstract class MultiPlayerGameModeMixin {
         gearWeathering$maybeSpawnCriticalSparks(pos, direction, false);
     }
 
+    @Inject(method = "attack", at = @At("HEAD"))
+    private void gearWeathering$onAttackEntity(Player player, Entity target, CallbackInfo ci) {
+        ClientLevel level = this.minecraft.level;
+        if (level == null || player == null || target == null) {
+            return;
+        }
+        ItemStack held = player.getMainHandItem();
+        if (held.isEmpty() || !held.isDamageableItem()) {
+            return;
+        }
+        boolean critical = DurabilityStage.fromDamage(held.getDamageValue(), held.getMaxDamage()) == DurabilityStage.CRITICAL;
+        WeatheringParticleEffects.spawnCombatWeaponSparks(level, target, critical);
+    }
+
     @Inject(method = "handleInventoryMouseClick", at = @At("HEAD"))
     private void gearWeathering$onInventoryClick(
             int containerId,
@@ -59,14 +76,42 @@ public abstract class MultiPlayerGameModeMixin {
         if (input.isEmpty() || result.isEmpty() || !input.isDamageableItem()) {
             return;
         }
-        // Trigger forge spark burst when the item's durability is actually restored on the anvil
+        // Trigger forge spark burst off the real nearby anvil + freshly-forged golden sheen!
         if (result.getDamageValue() < input.getDamageValue()) {
             ClientLevel level = this.minecraft.level;
             if (level != null) {
-                Vec3 origin = player.getEyePosition().add(player.getLookAngle().scale(1.15));
+                Vec3 origin = gearWeathering$findNearbyAnvilTop(level, player);
                 WeatheringParticleEffects.spawnAnvilRepairBurst(level, origin);
+                WeatheringTracker.getOrCreate(player.getUUID()).triggerRepairFlash();
             }
         }
+    }
+
+    @Unique
+    private static Vec3 gearWeathering$findNearbyAnvilTop(ClientLevel level, Player player) {
+        BlockPos center = player.blockPosition();
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        BlockPos.MutableBlockPos scan = new BlockPos.MutableBlockPos();
+
+        for (int dy = -2; dy <= 3; dy++) {
+            for (int dz = -5; dz <= 5; dz++) {
+                for (int dx = -5; dx <= 5; dx++) {
+                    scan.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+                    if (level.getBlockState(scan).getBlock() instanceof AnvilBlock) {
+                        double distSq = scan.distToCenterSqr(player.getX(), player.getEyeY(), player.getZ());
+                        if (distSq < bestDistSq) {
+                            bestDistSq = distSq;
+                            best = scan.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        if (best != null) {
+            return new Vec3(best.getX() + 0.5, best.getY() + 1.04, best.getZ() + 0.5);
+        }
+        return player.getEyePosition().add(player.getLookAngle().scale(1.15));
     }
 
     @Unique

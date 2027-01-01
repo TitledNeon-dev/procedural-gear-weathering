@@ -4,6 +4,8 @@ import dev.titledneon.gearweathering.state.GearWeatheringState;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
@@ -22,6 +24,7 @@ import java.util.Locale;
  */
 public final class WeatheringSensor {
     private static final int HEAT_SCAN_RADIUS = 4;
+    private static final double LIGHTNING_SURGE_RADIUS_SQ = 26.0 * 26.0;
     private static final BlockPos.MutableBlockPos SCRATCH_POS = new BlockPos.MutableBlockPos();
 
     private WeatheringSensor() {
@@ -41,11 +44,22 @@ public final class WeatheringSensor {
         BlockPos headPos = BlockPos.containing(player.getX(), player.getEyeY(), player.getZ());
         boolean canSeeSky = level.canSeeSky(headPos);
         boolean rainingGlobally = level.isRaining();
+        boolean thunderingGlobally = level.isThundering();
         Biome.Precipitation precip = biome.getPrecipitationAt(headPos, seaLevel);
 
         boolean inSnowfall = rainingGlobally && canSeeSky && precip == Biome.Precipitation.SNOW;
         boolean inRain = rainingGlobally && canSeeSky && precip == Biome.Precipitation.RAIN;
+        boolean inThunderstorm = thunderingGlobally && canSeeSky && (inRain || precip == Biome.Precipitation.NONE);
         boolean inColdBiome = biome.coldEnoughToSnow(headPos, seaLevel);
+
+        // Nearby active lightning bolt surge check (also catches Channeling tridents & summoned lightning)
+        boolean nearbyLightning = false;
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity instanceof LightningBolt && entity.distanceToSqr(player) <= LIGHTNING_SURGE_RADIUS_SQ) {
+                nearbyLightning = true;
+                break;
+            }
+        }
 
         // Distinguish ground snow (coats boots/ankles only) from powder snow immersion (freezes whole body)
         BlockState atFeet = level.getBlockState(feetPos);
@@ -68,12 +82,25 @@ public final class WeatheringSensor {
         boolean isSwampBiome = isSwampLikeBiome(biomeHolder);
         boolean mudBlock = isMudLikeBlock(belowFeet) || isMudLikeBlock(atFeet);
         boolean inSwampOrMud = mudBlock || (isSwampBiome && player.onGround() && isSoftGround(belowFeet));
+
+        // Desert & Badlands sand / red dust contact
+        boolean isRedSandBlock = isRedSandBlock(belowFeet) || isRedSandBlock(atFeet);
+        boolean isGoldenSandBlock = isGoldenSandBlock(belowFeet) || isGoldenSandBlock(atFeet);
+        boolean isBadlandsBiome = isBadlandsLikeBiome(biomeHolder);
+        boolean isDesertBiome = isDesertLikeBiome(biomeHolder);
+        boolean inRedSandZone = isRedSandBlock || (isBadlandsBiome && !isGoldenSandBlock);
+        boolean inSandOrDust = isRedSandBlock
+                || isGoldenSandBlock
+                || ((isDesertBiome || isBadlandsBiome) && player.onGround() && isDryTerrainBlock(belowFeet));
+
         boolean movingOnGround = player.onGround() && isMovingHorizontally(player);
 
-        // Water & Nether
+        // Water, Nether & Combat pulses
         boolean inWater = player.isInWater();
         boolean inNether = level.dimension().equals(Level.NETHER);
-        boolean combatActive = state.detectCombatPulse(player.hurtTime, player.swinging);
+        boolean tookDamagePulse = state.detectDamagePulse(player.hurtTime);
+        boolean startedSwingPulse = state.detectSwingPulse(player.swinging);
+        boolean combatActive = tookDamagePulse || startedSwingPulse;
 
         // Heat sources in a small radius around the player (campfires, lit furnaces, fire, lava)
         float heatStrength = 0.0f;
@@ -109,11 +136,16 @@ public final class WeatheringSensor {
                 inPowderSnow,
                 heatStrength,
                 inRain,
+                inThunderstorm,
+                nearbyLightning,
                 inWater,
                 inSwampOrMud,
+                inSandOrDust,
+                inRedSandZone,
                 movingOnGround,
                 inNether,
                 combatActive,
+                tookDamagePulse,
                 onFireOrNearLava,
                 sunlightExposure
         );
@@ -155,12 +187,61 @@ public final class WeatheringSensor {
                 .orElse(false);
     }
 
+    private static boolean isDesertLikeBiome(Holder<Biome> biomeHolder) {
+        if (biomeHolder.is(Biomes.DESERT) || biomeHolder.is(Biomes.BEACH)) {
+            return true;
+        }
+        return biomeHolder.unwrapKey()
+                .map(key -> {
+                    String path = key.identifier().getPath().toLowerCase(Locale.ROOT);
+                    return path.contains("desert") || path.contains("dune") || path.contains("beach") || path.contains("wasteland");
+                })
+                .orElse(false);
+    }
+
+    private static boolean isBadlandsLikeBiome(Holder<Biome> biomeHolder) {
+        if (biomeHolder.is(Biomes.BADLANDS) || biomeHolder.is(Biomes.ERODED_BADLANDS) || biomeHolder.is(Biomes.WOODED_BADLANDS)) {
+            return true;
+        }
+        return biomeHolder.unwrapKey()
+                .map(key -> {
+                    String path = key.identifier().getPath().toLowerCase(Locale.ROOT);
+                    return path.contains("badlands") || path.contains("mesa") || path.contains("canyon") || path.contains("red_desert");
+                })
+                .orElse(false);
+    }
+
     private static boolean isMudLikeBlock(BlockState state) {
         return state.is(Blocks.MUD)
                 || state.is(Blocks.MUDDY_MANGROVE_ROOTS)
                 || state.is(Blocks.PODZOL)
                 || state.is(Blocks.SOUL_SOIL)
                 || state.is(Blocks.CLAY);
+    }
+
+    private static boolean isGoldenSandBlock(BlockState state) {
+        return state.is(Blocks.SAND)
+                || state.is(Blocks.SUSPICIOUS_SAND)
+                || state.is(Blocks.SANDSTONE)
+                || state.is(Blocks.SMOOTH_SANDSTONE);
+    }
+
+    private static boolean isRedSandBlock(BlockState state) {
+        return state.is(Blocks.RED_SAND)
+                || state.is(Blocks.RED_SANDSTONE)
+                || state.is(Blocks.TERRACOTTA)
+                || state.is(Blocks.ORANGE_TERRACOTTA)
+                || state.is(Blocks.RED_TERRACOTTA)
+                || state.is(Blocks.YELLOW_TERRACOTTA)
+                || state.is(Blocks.BROWN_TERRACOTTA);
+    }
+
+    private static boolean isDryTerrainBlock(BlockState state) {
+        return isGoldenSandBlock(state)
+                || isRedSandBlock(state)
+                || state.is(Blocks.COARSE_DIRT)
+                || state.is(Blocks.DIRT)
+                || state.is(Blocks.GRAVEL);
     }
 
     private static boolean isSoftGround(BlockState state) {

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProceduralWearSynthesizerTest {
@@ -34,11 +35,6 @@ class ProceduralWearSynthesizerTest {
         return argb;
     }
 
-    /**
-     * Synthetic 64x32 armor sheet matching real vanilla diamond armor opaque regions:
-     * helmet (0..32, 0..16), boots bottom ONLY (0..16, 26..32), chestplate torso (16..40, 16..32),
-     * upper sleeves ONLY (40..56, 16..26). Hat (32..64, 0..16) and boot upper cap (0..16, 16..26) are TRANSPARENT!
-     */
     private static int[] buildSyntheticArmorLayer1() {
         int[] argb = new int[64 * 32];
         for (int y = 0; y < 32; y++) {
@@ -93,7 +89,7 @@ class ProceduralWearSynthesizerTest {
         SpriteMask armorMask = SpriteMask.analyze(baseArmor, 64, 32);
 
         WearParams maxEverything = WearParams.quantized(
-                DurabilityStage.CRITICAL, 0.05f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, false, 1);
+                DurabilityStage.CRITICAL, 0.05f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, true, 1.0f, false, 1);
         int[] overlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(baseArmor, armorMask, false, maxEverything, 123);
         int[] embers = ProceduralWearSynthesizer.synthesizeArmorEmbers(armorMask, maxEverything, 123);
 
@@ -108,6 +104,64 @@ class ProceduralWearSynthesizerTest {
         }
         assertTrue(countOpaque(overlay) > 100, "Expected visible weathering on opaque armor plates");
         assertTrue(countOpaque(embers) > 8, "Expected crisp glowing ember sparks on opaque armor plates");
+    }
+
+    @Test
+    void desertAndBadlandsSandCoversOnlyRealBootPixelsWithDistinctPalettes() {
+        int[] baseArmor = buildSyntheticArmorLayer1();
+        SpriteMask armorMask = SpriteMask.analyze(baseArmor, 64, 32);
+
+        WearParams goldenSand = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 0f, 1.0f, false, 0f, false, 0);
+        WearParams redSand = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 0f, 1.0f, true, 0f, false, 0);
+
+        int[] goldOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(baseArmor, armorMask, false, goldenSand, 123);
+        int[] redOverlay = ProceduralWearSynthesizer.synthesizeArmorOverlay(baseArmor, armorMask, false, redSand, 123);
+
+        int goldOnBoots = 0;
+        int goldElsewhere = 0;
+        int colorDiffs = 0;
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                int idx = y * 64 + x;
+                int a = (goldOverlay[idx] >>> 24) & 0xFF;
+                if (a > 10) {
+                    if (x < 16 && y >= 26) {
+                        goldOnBoots++;
+                        if (goldOverlay[idx] != redOverlay[idx]) colorDiffs++;
+                    } else {
+                        goldElsewhere++;
+                    }
+                }
+            }
+        }
+        assertTrue(goldOnBoots > 35, "Expected desert sand coating on real opaque boot pixels");
+        assertEquals(0, goldElsewhere, "Sand must NEVER paint outside lower boots");
+        assertTrue(colorDiffs > 30, "Badlands red sand must use a distinct terracotta palette from golden sand");
+    }
+
+    @Test
+    void itemEmbersAreStrictlyMaskedToOpaqueBladePixels() {
+        int[] sword = buildSyntheticSword(32);
+        SpriteMask mask = SpriteMask.analyze(sword, 32, 32);
+        WearParams ash = WearParams.quantized(
+                DurabilityStage.CLEAN, 1.0f, 0f, 0f, 0f, 0f, 0f, false, 1.0f, false, 1);
+
+        int[] embers = ProceduralWearSynthesizer.synthesizeItemEmbers(mask, null, 777, ash);
+        int lit = 0;
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 32; x++) {
+                int idx = y * 32 + x;
+                int a = (embers[idx] >>> 24) & 0xFF;
+                if (!mask.isOpaque(x, y) || mask.isWoodLike(x, y)) {
+                    assertEquals(0, a, "Item embers must never paint outside opaque metal pixels");
+                } else if (a > 24) {
+                    lit++;
+                }
+            }
+        }
+        assertTrue(lit > 0 && lit < 80, "Expected sparse glowing blade embers inside soot pockets, got " + lit);
     }
 
     @Test
@@ -145,13 +199,15 @@ class ProceduralWearSynthesizerTest {
     void gpuSheenTexturesAreSmoothAndWellBounded() {
         int[] sunTex = WeatheringRenderTypes.generateSunGlintTexture(256, 1.0f);
         int[] rainTex = WeatheringRenderTypes.generateRainSheenTexture(256, 1.0f);
+        int[] stormTex = WeatheringRenderTypes.generateStormStaticTexture(256, 1.0f);
 
         int sunLit = countOpaque(sunTex);
         int rainLit = countOpaque(rainTex);
-        // Sunlit ribbon should cover ~15-35% of the wrapping texture (calm pause between sweeps!)
+        int stormLit = countOpaque(stormTex);
         assertTrue(sunLit > 4000 && sunLit < 30000, "Sunlit ribbon coverage out of range: " + sunLit);
-        // Rain sheen should have clean delicate rivulets without washing out white
-        assertTrue(rainLit > 2000 && rainLit < 50000, "Rain sheen coverage out of range: " + rainLit);
+        assertTrue(rainLit > 2000 && rainLit < 50000, "Rain droplets coverage out of range: " + rainLit);
+        assertTrue(stormLit > 800 && stormLit < 22000, "Storm static micro-arcs should be crisp & sparse, got " + stormLit);
+        assertNotEquals(sunLit, stormLit);
     }
 
     @Test
